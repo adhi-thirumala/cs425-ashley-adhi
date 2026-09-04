@@ -16,12 +16,6 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "capnp"
-version = "0.14.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2dca085c2c7d9d65ad749d450b19b551efaa8e3476a439bdca07aca8533097f3"
-
-[[package]]
-name = "capnp"
 version = "0.27.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "44ddc4994c02fbfb9c8aa1b6a35f620f5c73b9fb4c3415edff000a69e356e5a0"
@@ -31,11 +25,11 @@ dependencies = [
 
 [[package]]
 name = "capnpc"
-version = "0.14.9"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdc9f1dc84666d4ff007b1a16c8f97db80764a624625979be05d869bcff43aaa"
+checksum = "82ca16312ddb64529d31c8dc46148671c22e57b80134fa5f17811ad5a6a79492"
 dependencies = [
- "capnp 0.14.11",
+ "capnp",
 ]
 
 [[package]]
@@ -90,7 +84,7 @@ dependencies = [
 name = "mp1"
 version = "0.1.0"
 dependencies = [
- "capnp 0.27.1",
+ "capnp",
  "capnpc",
  "thiserror",
  "tokio",
