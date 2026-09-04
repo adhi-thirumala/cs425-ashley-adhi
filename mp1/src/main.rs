@@ -5,6 +5,4 @@ capnp::generated_code!(pub mod query_capnp);
 // if it is server, it takes a regex to search for
 
 #[tokio::main]
-async fn main() {
-    
-}
+async fn main() {}
