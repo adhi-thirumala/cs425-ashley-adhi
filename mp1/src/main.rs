@@ -1,3 +1,4 @@
+mod client;
 mod server;
 
 capnp::generated_code!(pub mod query_capnp);

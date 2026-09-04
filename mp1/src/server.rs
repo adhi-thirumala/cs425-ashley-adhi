@@ -1,6 +1,7 @@
+use capnp::capability::Rc;
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::query_capnp::query;
+use crate::query_capnp::query::{self, QueryParams, QueryResults};
 // there's supposed to be capnproto somewhere in here
 
 // https://github.com/capnproto/capnproto-rust/blob/master/capnp-rpc/examples/hello-world/server.rs
@@ -8,7 +9,15 @@ use crate::query_capnp::query;
 
 struct QueryImpl;
 
-impl query::Server for QueryImpl {}
+impl query::Server for QueryImpl {
+  async fn query(
+    self: Rc<Self>,
+    params: QueryParams,
+    mut results: QueryResults,
+  ) -> Result<(), capnp::Error> {
+    Ok(())
+  }
+}
 
 #[tokio::main]
 async fn main() {}
