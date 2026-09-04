@@ -8,19 +8,15 @@ use crate::query_capnp::query;
 
 struct QueryImpl;
 
-impl query::Server for QueryImpl {
-    
-}
+impl query::Server for QueryImpl {}
 
 #[tokio::main]
-async fn main() {
-    
-}
+async fn main() {}
 
 // #[tokio::main]
 // async fn main() {
 //     // i will hardcode the ip and port from which this machine is listening on
-//     let listener = TcpListener::bind("127.0.0.1:6379").await.expect("creating localhost listener should work"); 
+//     let listener = TcpListener::bind("127.0.0.1:6379").await.expect("creating localhost listener should work");
 
 //     loop {
 //         let (socket, _) = listener.accept().await.expect("accepting localhost listener should work");
