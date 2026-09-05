@@ -1,6 +1,12 @@
+use std::sync::Arc;
+
 use anyhow::Result;
 use capnp::capability::Rc;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::{
+  io::AsyncReadExt,
+  net::{TcpListener, TcpStream},
+  process::Command,
+};
 
 use crate::query_capnp::query::{self, QueryParams, QueryResults};
 // there's supposed to be capnproto somewhere in here
@@ -9,7 +15,7 @@ use crate::query_capnp::query::{self, QueryParams, QueryResults};
 // :-)
 
 struct QueryServer {
-  directory: String,
+  directory: Arc<String>,
 }
 
 impl query::Server for QueryServer {
@@ -19,6 +25,31 @@ impl query::Server for QueryServer {
     mut results: QueryResults,
   ) -> Result<(), capnp::Error> {
     let expression = params.get()?.get_params()?.get_exp()?.to_string()?;
+    let mut rg_child = Command::new("rg")
+      .arg("--no-heading")
+      .arg("--color=never")
+      .arg("--with-filename")
+      .arg("--no-ignore")
+      .arg("--hidden")
+      .arg(expression)
+      .arg(&*self.directory.clone())
+      .spawn()?;
+
+    let mut stdout = match rg_child.stdout.take() {
+      Some(handle) => handle,
+      None => {
+        return Err(capnp::Error::failed(
+          "failed to get stdout for rg process".to_string(),
+        ));
+      }
+    };
+
+    let read_stdout = tokio::spawn(async move {
+      let mut buf = Vec::new();
+      stdout.read_to_end(&mut buf).await;
+      buf
+    });
+
     Ok(())
   }
 }
