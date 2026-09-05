@@ -1,0 +1,4 @@
+[config]
+gid = "c0"
+port = 50051
+num_machines = 10;

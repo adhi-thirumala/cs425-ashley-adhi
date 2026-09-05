@@ -1,7 +1,5 @@
-fn main() {
-  // i wonder what compiler command does!
-  capnpc::CompilerCommand::new()
-    .file("query.capnp")
-    .run()
-    .expect("asdrf");
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+  tonic_prost_build::compile_protos("proto/query.proto")?;
+
+  Ok(())
 }

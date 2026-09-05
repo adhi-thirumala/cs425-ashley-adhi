@@ -1,72 +1,43 @@
-use std::{process::Stdio, sync::Arc};
+use tonic::{transport::Server, Request, Response, Status};
 
-use anyhow::Result;
-use capnp::capability::Rc;
-use tokio::{
-  io::AsyncReadExt,
-  // net::{TcpListener, TcpStream},
-  process::Command,
-};
+use query::query_server::{Query, QueryServer};
+use query::{QueryRequest, QueryResponse};
 
-use crate::query_capnp::query::{self, QueryParams, QueryResults};
-// there's supposed to be capnproto somewhere in here
-
-// https://github.com/capnproto/capnproto-rust/blob/master/capnp-rpc/examples/hello-world/server.rs
-// :-)
-
-struct QueryServer {
-  directory: Arc<String>,
+pub mod query {
+  tonic::include_proto!("dgrep");
 }
 
-impl query::Server for QueryServer {
+#[derive(Debug, Default)]
+pub struct MyQuery {}
+
+#[tonic::async_trait]
+impl Query for MyQuery {
   async fn query(
-    self: Rc<Self>,
-    params: QueryParams,
-    mut results: QueryResults,
-  ) -> Result<(), capnp::Error> {
-    let expression = params.get()?.get_params()?.get_exp()?.to_string()?;
-    let mut rg_child = Command::new("rg")
-      .arg("--no-heading")
-      .arg("--color=never")
-      .arg("--with-filename")
-      .arg("--no-ignore")
-      .arg("--hidden")
-      .arg(expression)
-      .arg(&*self.directory.clone())
-      .stdout(Stdio::piped())
-      .spawn()?;
+    &self,
+    request: Request<QueryRequest>,
+  ) -> Result<Response<QueryResponse>, Status> {
+    // probably parse out the request
 
-    let mut stdout = match rg_child.stdout.take() {
-      Some(handle) => handle,
-      None => {
-        return Err(capnp::Error::failed(
-          "failed to get stdout for rg process".to_string(),
-        ));
-      }
+    // do something with the request
+    let reply = QueryResponse {
+      result: "Hello".to_string(),
     };
 
-    let read_stdout = tokio::spawn(async move {
-      let mut buf = Vec::new();
-      stdout.read_to_end(&mut buf).await;
-      String::from_utf8(buf)
-    });
-
-    rg_child.wait().await?;
-
-    let response = match read_stdout.await {
-      Ok(o) => o?,
-      Err(e) => {
-        return Err(capnp::Error::failed(format!(
-          "failed to join task with error: {}",
-          e.to_string()
-        )));
-      }
-    };
-
-    results.get().init_result().set_response(response);
-
-    Ok(())
+    // return reply 
+    Ok(Response::new(reply))
   }
+  
 }
 
-// pub async fn serve() -> Result<()> {}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+  let addr = "[::1]:50051".parse()?;  // will change
+  let query = MyQuery::default();
+
+  Server::builder()
+    .add_service(QueryServer::new(query))
+    .serve(addr)
+    .await?;
+
+  Ok(())
+}
