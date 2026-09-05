@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::{process::Stdio, sync::Arc};
 
 use anyhow::Result;
 use capnp::capability::Rc;
 use tokio::{
   io::AsyncReadExt,
-  net::{TcpListener, TcpStream},
+  // net::{TcpListener, TcpStream},
   process::Command,
 };
 
@@ -33,6 +33,7 @@ impl query::Server for QueryServer {
       .arg("--hidden")
       .arg(expression)
       .arg(&*self.directory.clone())
+      .stdout(Stdio::piped())
       .spawn()?;
 
     let mut stdout = match rg_child.stdout.take() {
@@ -47,36 +48,25 @@ impl query::Server for QueryServer {
     let read_stdout = tokio::spawn(async move {
       let mut buf = Vec::new();
       stdout.read_to_end(&mut buf).await;
-      buf
+      String::from_utf8(buf)
     });
+
+    rg_child.wait().await?;
+
+    let response = match read_stdout.await {
+      Ok(o) => o?,
+      Err(e) => {
+        return Err(capnp::Error::failed(format!(
+          "failed to join task with error: {}",
+          e.to_string()
+        )));
+      }
+    };
+
+    results.get().init_result().set_response(response);
 
     Ok(())
   }
 }
 
-// #[tokio::main]
-// async fn main() {
-//     // i will hardcode the ip and port from which this machine is listening on
-//     let listener = TcpListener::bind("127.0.0.1:6379").await.expect("creating localhost listener should work");
-
-//     loop {
-//         let (socket, _) = listener.accept().await.expect("accepting localhost listener should work");
-
-//         tokio::spawn(async move {
-//             process(socket).await;
-//         });
-//     }
-// }
-
-// async fn process(socket: TcpStream) {
-//     // using this socket, read input from it
-
-//     // parse the input
-//         // if it is the grep command we expect, run it and return the result
-
-//         // otherwise, panic!
-
-//     // return the result to the client
-// }
-//
-pub async fn serve() -> Result<()> {}
+// pub async fn serve() -> Result<()> {}
