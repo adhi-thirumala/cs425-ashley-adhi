@@ -1,3 +1,4 @@
+use anyhow::Result;
 use capnp::capability::Rc;
 use tokio::net::{TcpListener, TcpStream};
 
@@ -7,20 +8,20 @@ use crate::query_capnp::query::{self, QueryParams, QueryResults};
 // https://github.com/capnproto/capnproto-rust/blob/master/capnp-rpc/examples/hello-world/server.rs
 // :-)
 
-struct QueryImpl;
+struct QueryServer {
+  directory: String,
+}
 
-impl query::Server for QueryImpl {
+impl query::Server for QueryServer {
   async fn query(
     self: Rc<Self>,
     params: QueryParams,
     mut results: QueryResults,
   ) -> Result<(), capnp::Error> {
+    let expression = params.get()?.get_params()?.get_exp()?.to_string()?;
     Ok(())
   }
 }
-
-#[tokio::main]
-async fn main() {}
 
 // #[tokio::main]
 // async fn main() {
@@ -46,3 +47,5 @@ async fn main() {}
 
 //     // return the result to the client
 // }
+//
+pub async fn serve() -> Result<()> {}
