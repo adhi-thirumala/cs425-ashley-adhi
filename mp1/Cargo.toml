@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 # This will eventually become just one bin, which will function as both client and server
-[[bin]] # Bin to run dgrep server
-name = "dgrep-server"
-path = "src/server.rs"
+[[bin]] # Bin to run dgrep
+name = "dgrep"
+path = "src/main.rs"
 
 [[bin]] # Bin to run dgrep client
 name = "dgrep-client"
@@ -16,7 +16,7 @@ path = "src/client.rs"
 prost = "0.14.4"
 serde = {version = "1.0.229", features = ["derive"]}
 thiserror = "2.0.20"
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["full"] }
 toml = "1.1.5"
 tonic = "0.14.6"
 tonic-prost = "0.14.6"
