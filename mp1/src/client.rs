@@ -26,7 +26,7 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
   let machines: Config = from_str(&tokio::fs::read_to_string(&config).await?)?;
   let resolver = Resolver::builder_tokio()?.build()?;
 
-  // resolve IPs
+  // async make connections at once
   let mut connections = try_join_all(machines.machines.into_iter().map(|machine| {
     let res = resolver.clone();
     async move {
