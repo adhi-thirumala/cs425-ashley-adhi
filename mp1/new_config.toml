@@ -1,3 +1,12 @@
 [[machines]]
 hostname = "fa26-cs425-c001.cs.illinois.edu"
 port = 8080
+
+[[machines]]
+hostname = "fa26-cs425-c002.cs.illinois.edu"
+port = 8080
+
+[[machines]]
+hostname = "fa26-cs425-c003.cs.illinois.edu"
+port = 8080
+

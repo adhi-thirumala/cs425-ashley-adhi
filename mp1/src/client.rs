@@ -22,12 +22,12 @@ struct Machine {
   port: u16,
 }
 
-pub async fn client(config: PathBuf) -> Result<(), anyhow::Error> {
+pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error> {
   let machines: Config = from_str(&tokio::fs::read_to_string(&config).await?)?;
   let resolver = Resolver::builder_tokio()?.build()?;
 
   // resolve IPs
-  let connections = try_join_all(machines.machines.into_iter().map(|machine| {
+  let mut connections = try_join_all(machines.machines.into_iter().map(|machine| {
     let res = resolver.clone();
     async move {
       let lookup_ip = res.lookup_ip(&machine.hostname).await?;
@@ -39,7 +39,7 @@ pub async fn client(config: PathBuf) -> Result<(), anyhow::Error> {
         None => panic!("cannot find IP for machine"),
       };
       let uri = format!("http://{}:{}", ip.to_string(), machine.port);
-      tracing::error!("trying to connect to {}", uri);
+      tracing::info!("trying to connect to {}", uri);
       let connection = match QueryClient::connect(uri).await {
         Ok(conn) => conn,
         Err(e) => {
@@ -56,6 +56,8 @@ pub async fn client(config: PathBuf) -> Result<(), anyhow::Error> {
     }
   }))
   .await?;
+
+  /*
 
   let (mut rl, mut stdout) = Readline::new("> dgrep ".into())?;
 
@@ -76,15 +78,13 @@ pub async fn client(config: PathBuf) -> Result<(), anyhow::Error> {
   }
 
   rl.flush()?;
+    */
+
+  request(query, &mut connections).await;
   Ok(())
 }
 
-async fn request(
-  command: String,
-  connections: &mut Vec<QueryClient<Channel>>,
-  rl: &mut Readline,
-  mut stdout: SharedWriter,
-) {
+async fn request(command: String, connections: &mut Vec<QueryClient<Channel>>) {
   let mut futures = connections
     .into_iter()
     .map(|server| {
@@ -98,15 +98,13 @@ async fn request(
     match resp {
       Ok(r) => {
         let result = r.into_inner();
-        let _ = writeln!(
-          stdout,
+        let _ = println!(
           "Output from Machine #{} \n{}",
           result.machine_number, result.result
         );
-        let _ = rl.flush();
       }
       Err(e) => {
-        let _ = writeln!(stdout, "request failed with error {} ", e.to_string());
+        tracing::error!("request failed with error {} ", e.to_string());
       }
     };
   }

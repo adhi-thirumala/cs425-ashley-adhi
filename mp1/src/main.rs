@@ -28,6 +28,8 @@ enum Mode {
   Client {
     #[arg(short, long)]
     config: PathBuf,
+
+    query: String,
   },
 }
 
@@ -49,13 +51,13 @@ fn main() {
           exit(1);
         }
       }),
-    Mode::Client { config } => tokio::runtime::Builder::new_current_thread()
+    Mode::Client { config, query } => tokio::runtime::Builder::new_current_thread()
       .enable_all()
       .build()
       .unwrap()
       .block_on(async {
         tracing_subscriber::fmt::init();
-        if let Err(e) = client(config).await {
+        if let Err(e) = client(config, query).await {
           eprintln!("client failed with error {}", e);
           exit(1);
         }

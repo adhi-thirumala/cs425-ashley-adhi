@@ -1,0 +1,5 @@
+#!/usr/bin/bash
+
+for i in {1..10}; do
+    ssh-copy-id -i ~/.ssh/cs-vm-farm 425-VM$i
+done
