@@ -5,23 +5,28 @@ use clap::{Parser, Subcommand};
 use std::thread::available_parallelism;
 use std::{path::PathBuf, process::exit};
 
-use crate::{client::client, server::serve};
-
-//clap - cli usage ./dgrep --port/-p <listening-port> --config/-c <filename-for-config (toml)> --logs/-l <directory for logs>
+use client::client;
+use server::serve;
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
 struct CliOpts {
   #[command(subcommand)]
   mode: Mode,
+
+  #[arg(long, default_value_t = available_parallelism().expect("cant get num threads").get())]
+  num_threads: usize,
 }
 
 #[derive(Subcommand)]
 enum Mode {
+  /// start the RPC server with the log file at ./machine.<machine-number>.log
   Serve {
+    ///port to start server on
     #[arg(short, long)]
     port: u16,
 
+    ///machine number used for log file
     #[arg(short, long)]
     machine_number: u32,
   },
@@ -48,26 +53,23 @@ macro_rules! runtime {
 
 fn main() {
   let opts = CliOpts::parse();
-  match opts.mode {
-    Mode::Serve {
-      port,
-      machine_number,
-    } => runtime!(
-      //funny optimization to make
-      //client on a machine have one thread while server has the rest
-      available_parallelism().expect("cant get num threads").get() - 1,
-      {
+  runtime!(opts.num_threads, {
+    match opts.mode {
+      Mode::Serve {
+        port,
+        machine_number,
+      } => {
         if let Err(e) = serve(port, machine_number).await {
           eprintln!("server failed with error {}", e);
           exit(1);
         }
       }
-    ),
-    Mode::Client { config, query } => runtime!(1, {
-      if let Err(e) = client(config, query).await {
-        eprintln!("client failed with error {}", e);
-        exit(1);
+      Mode::Client { config, query } => {
+        if let Err(e) = client(config, query).await {
+          eprintln!("client failed with error {}", e);
+          exit(1);
+        }
       }
-    }),
-  }
+    }
+  });
 }
