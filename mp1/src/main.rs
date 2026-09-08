@@ -2,6 +2,7 @@ mod client;
 mod server;
 
 use clap::{Parser, Subcommand};
+use std::thread::available_parallelism;
 use std::{path::PathBuf, process::exit};
 
 use crate::{client::client, server::serve};
@@ -33,34 +34,40 @@ enum Mode {
   },
 }
 
+macro_rules! runtime {
+     ($n: expr,  $body: block) => {{
+    tracing_subscriber::fmt::init();
+    tokio::runtime::Builder::new_multi_thread()
+      .worker_threads($n)
+      .enable_all()
+      .build()
+      .unwrap()
+      .block_on(async $body)
+     }
+ }}
+
 fn main() {
   let opts = CliOpts::parse();
   match opts.mode {
     Mode::Serve {
       port,
       machine_number,
-    } => tokio::runtime::Builder::new_multi_thread()
-      .worker_threads(std::thread::available_parallelism().unwrap().get() - 1)
-      .enable_all()
-      .build()
-      .unwrap()
-      .block_on(async {
-        tracing_subscriber::fmt::init();
+    } => runtime!(
+      //funny optimization to make
+      //client on a machine have one thread while server has the rest
+      available_parallelism().expect("cant get num threads").get() - 1,
+      {
         if let Err(e) = serve(port, machine_number).await {
-          eprintln!("client failed with error {}", e);
+          eprintln!("server failed with error {}", e);
           exit(1);
         }
-      }),
-    Mode::Client { config, query } => tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .build()
-      .unwrap()
-      .block_on(async {
-        tracing_subscriber::fmt::init();
-        if let Err(e) = client(config, query).await {
-          eprintln!("client failed with error {}", e);
-          exit(1);
-        }
-      }),
+      }
+    ),
+    Mode::Client { config, query } => runtime!(1, {
+      if let Err(e) = client(config, query).await {
+        eprintln!("client failed with error {}", e);
+        exit(1);
+      }
+    }),
   }
 }

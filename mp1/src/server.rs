@@ -7,7 +7,6 @@ use std::sync::OnceLock;
 use tokio::process::Command;
 use tonic::transport::Error;
 use tonic::{Request, Response, Status, transport::Server};
-use tracing::info_span;
 pub mod query {
   tonic::include_proto!("dgrep");
 }
@@ -32,7 +31,7 @@ impl Query for MyQuery {
     let result = String::from_utf8(rg_child.wait_with_output().await?.stdout)
       .map_err(|_| tonic::Status::internal("utf8 parsing failed"))?;
 
-    tracing::info!("returning value {}", result);
+    tracing::debug!("returning value {}", result);
 
     Ok(Response::new(QueryResponse {
       result,
@@ -43,12 +42,6 @@ impl Query for MyQuery {
 
 pub async fn serve(port: u16, machine_number: u32) -> Result<(), Error> {
   Server::builder()
-    .trace_fn(|request| {
-      info_span!(
-         "grpc_request",
-        method = %request.uri().path(),
-      )
-    })
     .add_service(QueryServer::new(MyQuery { machine_number }))
     .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), port)))
     .await
