@@ -1,4 +1,12 @@
-[config]
-gid = "c0"
-port = 50051
-num_machines = 10;
+machines = [
+    fa26-cs425-c001.cs.illinois.edu, 
+    fa26-cs425-c002.cs.illinois.edu, 
+    fa26-cs425-c003.cs.illinois.edu, 
+    fa26-cs425-c004.cs.illinois.edu, 
+    fa26-cs425-c005.cs.illinois.edu, 
+    fa26-cs425-c006.cs.illinois.edu, 
+    fa26-cs425-c007.cs.illinois.edu, 
+    fa26-cs425-c008.cs.illinois.edu, 
+    fa26-cs425-c009.cs.illinois.edu, 
+    fa26-cs425-c010.cs.illinois.edu, 
+]

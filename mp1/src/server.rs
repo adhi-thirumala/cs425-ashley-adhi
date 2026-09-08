@@ -1,14 +1,9 @@
-// use std::process::Command;
 use std::sync::Arc;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
 use tonic::{Request, Response, Status, transport::Server};
-use tokio::{
-  io::AsyncReadExt,
-  // net::{TcpListener, TcpStream},
-  process::Command,
-};
 use query::query_server::{Query, QueryServer};
 use query::{QueryRequest, QueryResponse};
-
 pub mod query {
   tonic::include_proto!("dgrep");
 }
@@ -26,12 +21,7 @@ impl Query for MyQuery {
     let expression = request.into_inner().expression;
 
     // do something with the request
-    let mut rg_child = Command::new("rg")
-      .arg("--no-heading")
-      .arg("--color=never")
-      .arg("--with-filename")
-      .arg("--no-ignore")
-      .arg("--hidden")
+    let mut rg_child = Command::new("grep")
       .arg(expression)
       .arg(&*self.directory.clone())
       .spawn()?;
