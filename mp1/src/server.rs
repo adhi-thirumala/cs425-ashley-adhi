@@ -1,9 +1,13 @@
+use crate::CLI_OPTS;
+use query::query_server::{Query, QueryServer};
+use query::{QueryRequest, QueryResponse};
+use std::net::SocketAddr;
+use std::net::SocketAddr::V4;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tonic::{Request, Response, Status, transport::Server};
-use query::query_server::{Query, QueryServer};
-use query::{QueryRequest, QueryResponse};
 pub mod query {
   tonic::include_proto!("dgrep");
 }
@@ -42,16 +46,18 @@ impl Query for MyQuery {
 
     rg_child.wait().await?;
     let vec = match read_stdout.await {
-        Ok(vec) => String::from_utf8(vec),
-        Err(_) => return Err(tonic::Status::cancelled("could not await stdout")),
+      Ok(vec) => String::from_utf8(vec),
+      Err(_) => return Err(tonic::Status::cancelled("could not await stdout")),
     };
 
     let s = match vec {
-        Ok(string) => string,
-        Err(_) => return Err(tonic::Status::cancelled("could not stringify stdout")),
+      Ok(string) => string,
+      Err(_) => return Err(tonic::Status::cancelled("could not stringify stdout")),
     };
-    
-    let reply = QueryResponse { result: s };
+    let reply = QueryResponse {
+      result: s,
+      machine_number: CLI_OPTS.machine_number,
+    };
 
     // return reply
     Ok(Response::new(reply))
@@ -59,7 +65,7 @@ impl Query for MyQuery {
 }
 
 pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-  let addr = "[::1]:50051".parse()?; // will change
+  let addr: SocketAddr = V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), CLI_OPTS.port));
   let query = MyQuery::default();
 
   Server::builder()

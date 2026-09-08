@@ -11,5 +11,5 @@ message QueryRequest {
 
 message QueryResponse {
     string result = 1;
-    int32 machine_number = 2;
+    uint32 machine_number = 2;
 }

@@ -3,35 +3,41 @@ use hickory_resolver::Resolver;
 use query::QueryRequest;
 use query::query_client::QueryClient;
 use rustyline_async::{Readline, ReadlineEvent, SharedWriter};
-use std::{io::Write, net::IpAddr, sync::Arc};
+use serde::Deserialize;
+use std::{io::Write, net::IpAddr};
+use toml::from_str;
 use tonic::transport::Channel;
 
-pub mod query {
+use crate::CLI_OPTS;
+
+mod query {
   tonic::include_proto!("dgrep");
 }
 
-async fn client(hostnames: Vec<String>, port: u8) -> Result<(), anyhow::Error> {
+#[derive(Deserialize)]
+struct Machine {
+  hostname: String,
+  port: u16,
+}
+
+pub async fn client() -> Result<(), anyhow::Error> {
+  let machines: Vec<Machine> = from_str(&tokio::fs::read_to_string(&CLI_OPTS.config).await?)?;
   let resolver = Resolver::builder_tokio()?.build()?;
 
   // resolve IPs
-  let ips: Vec<IpAddr> = try_join_all(
-    hostnames
-      .into_iter()
-      .map(|hostname| resolver.lookup_ip(hostname)),
-  )
-  .await?
-  .into_iter() // and just take the first IP
-  .map(|records| match records.iter().next() {
-    Some(ip) => ip,
-    None => panic!("cannot find IP for machine"),
-  })
-  .collect();
-
-  let connections: Vec<QueryClient<Channel>> = try_join_all(
-    ips
-      .into_iter()
-      .map(|ip| QueryClient::connect(format!("{}:{}", ip.to_string(), port))),
-  )
+  let connections = try_join_all(machines.into_iter().map(|machine| {
+    let res = resolver.clone();
+    async move {
+      let lookup_ip = res.lookup_ip(machine.hostname).await?;
+      let ip = match lookup_ip.iter().next() {
+        Some(ip) => ip,
+        None => panic!("cannot find IP for machine"),
+      };
+      Ok::<_, anyhow::Error>(
+        QueryClient::connect(format!("{}:{}", ip.to_string(), machine.port)).await?,
+      )
+    }
+  }))
   .await?;
 
   let (mut rl, mut stdout) = Readline::new("> dgrep ".into())?;
@@ -44,7 +50,7 @@ async fn client(hostnames: Vec<String>, port: u8) -> Result<(), anyhow::Error> {
         request(line, &mut connections.clone(), &mut rl, stdout.clone()).await;
       }
       Ok(ReadlineEvent::Eof) => {
-        writeln!(stdout, "Exiting...");
+        writeln!(stdout, "Exiting...")?;
         break;
       }
       Ok(ReadlineEvent::Interrupted) => writeln!(stdout, "^C")?,
@@ -75,15 +81,15 @@ async fn request(
     match resp {
       Ok(r) => {
         let result = r.into_inner();
-        writeln!(
+        let _ = writeln!(
           stdout,
           "Output from Machine #{} \n{}",
           result.machine_number, result.result
         );
-        rl.flush();
+        let _ = rl.flush();
       }
       Err(e) => {
-        writeln!(stdout, "request failed with error {} ", e.to_string());
+        let _ = writeln!(stdout, "request failed with error {} ", e.to_string());
       }
     };
   }

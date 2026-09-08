@@ -2,7 +2,9 @@ mod client;
 mod server;
 
 use clap::Parser;
-use std::path::PathBuf;
+use std::{path::PathBuf, process::exit, sync::LazyLock};
+
+use crate::{client::client, server::serve};
 
 //clap - cli usage ./dgrep --port/-p <listening-port> --config/-c <filename-for-config (toml)> --logs/-l <directory for logs>
 #[derive(Parser)]
@@ -15,17 +17,38 @@ struct CliOpts {
   config: PathBuf,
 
   #[arg(short, long)]
-  logs: PathBuf,
+  log: PathBuf,
+
+  machine_number: u32,
+
+  client: bool,
 }
 
-#[tokio::main]
-async fn main() {
-  let cli = CliOpts::parse();
-  if !cli.logs.is_dir() {
-    eprintln!(
-      "{} is not a directory, please make --logs/-l point to the directory with the relevant logs",
-      cli.logs.display()
-    );
-    return;
+pub(crate) static CLI_OPTS: LazyLock<CliOpts> = LazyLock::new(|| CliOpts::parse());
+
+fn main() {
+  if CLI_OPTS.client {
+    tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .unwrap()
+      .block_on(async {
+        if let Err(e) = client().await {
+          eprintln!("client failed with error {}", e);
+          exit(1);
+        }
+      })
+  } else {
+    tokio::runtime::Builder::new_multi_thread()
+      .worker_threads(std::thread::available_parallelism().unwrap().get() - 1)
+      .enable_all()
+      .build()
+      .unwrap()
+      .block_on(async {
+        if let Err(e) = serve().await {
+          eprintln!("client failed with error {}", e);
+          exit(1);
+        }
+      })
   }
 }
