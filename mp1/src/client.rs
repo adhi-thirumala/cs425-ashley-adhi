@@ -1,41 +1,58 @@
+use anyhow::bail;
 use futures::{StreamExt, future::try_join_all, stream::FuturesUnordered};
 use hickory_resolver::Resolver;
 use query::QueryRequest;
 use query::query_client::QueryClient;
 use rustyline_async::{Readline, ReadlineEvent, SharedWriter};
 use serde::Deserialize;
-use std::{io::Write, net::IpAddr};
+use std::{error::Error, io::Write, path::PathBuf};
 use toml::from_str;
 use tonic::transport::Channel;
-
-use crate::CLI_OPTS;
 
 mod query {
   tonic::include_proto!("dgrep");
 }
-
+#[derive(Deserialize)]
+struct Config {
+  machines: Vec<Machine>,
+}
 #[derive(Deserialize)]
 struct Machine {
   hostname: String,
   port: u16,
 }
 
-pub async fn client() -> Result<(), anyhow::Error> {
-  let machines: Vec<Machine> = from_str(&tokio::fs::read_to_string(&CLI_OPTS.config).await?)?;
+pub async fn client(config: PathBuf) -> Result<(), anyhow::Error> {
+  let machines: Config = from_str(&tokio::fs::read_to_string(&config).await?)?;
   let resolver = Resolver::builder_tokio()?.build()?;
 
   // resolve IPs
-  let connections = try_join_all(machines.into_iter().map(|machine| {
+  let connections = try_join_all(machines.machines.into_iter().map(|machine| {
     let res = resolver.clone();
     async move {
-      let lookup_ip = res.lookup_ip(machine.hostname).await?;
+      let lookup_ip = res.lookup_ip(&machine.hostname).await?;
       let ip = match lookup_ip.iter().next() {
-        Some(ip) => ip,
+        Some(ip) => {
+          tracing::info!("{} resolved to {}", machine.hostname, ip.to_string());
+          ip
+        }
         None => panic!("cannot find IP for machine"),
       };
-      Ok::<_, anyhow::Error>(
-        QueryClient::connect(format!("{}:{}", ip.to_string(), machine.port)).await?,
-      )
+      let uri = format!("http://{}:{}", ip.to_string(), machine.port);
+      tracing::error!("trying to connect to {}", uri);
+      let connection = match QueryClient::connect(uri).await {
+        Ok(conn) => conn,
+        Err(e) => {
+          let mut source = e.source();
+          while let Some(src) = source {
+            tracing::error!("caused by {}", src);
+            source = src.source();
+          }
+          bail!(e.to_string())
+        }
+      };
+      tracing::info!("made connection to {}", machine.hostname);
+      Ok::<_, anyhow::Error>(connection)
     }
   }))
   .await?;
@@ -54,7 +71,7 @@ pub async fn client() -> Result<(), anyhow::Error> {
         break;
       }
       Ok(ReadlineEvent::Interrupted) => writeln!(stdout, "^C")?,
-      Err(err) => writeln!(stdout, "Received err: {}", err)?,
+      Err(err) => tracing::error!("Received err: {}", err),
     };
   }
 
@@ -93,4 +110,5 @@ async fn request(
       }
     };
   }
+  tracing::info!("finished processing request");
 }

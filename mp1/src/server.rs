@@ -1,77 +1,55 @@
-use crate::CLI_OPTS;
 use query::query_server::{Query, QueryServer};
 use query::{QueryRequest, QueryResponse};
-use std::net::SocketAddr;
 use std::net::SocketAddr::V4;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::Arc;
-use tokio::io::AsyncReadExt;
+use std::process::Stdio;
+use std::sync::OnceLock;
 use tokio::process::Command;
+use tonic::transport::Error;
 use tonic::{Request, Response, Status, transport::Server};
+use tracing::info_span;
 pub mod query {
   tonic::include_proto!("dgrep");
 }
 
+static FILENAME: OnceLock<String> = OnceLock::new();
+
 #[derive(Debug, Default)]
 pub struct MyQuery {
-  directory: Arc<String>,
+  machine_number: u32,
 }
 
 #[tonic::async_trait]
 impl Query for MyQuery {
   async fn query(&self, request: Request<QueryRequest>) -> Result<Response<QueryResponse>, Status> {
-    // probably parse out the request
-    // there should probably be more parsing around dgrep and the args and expression
     let expression = request.into_inner().expression;
-
-    // do something with the request
-    let mut rg_child = Command::new("grep")
+    let rg_child = Command::new("grep")
       .arg(expression)
-      .arg(&*self.directory.clone())
+      .arg(FILENAME.get_or_init(|| format!("machine.{}.log", self.machine_number)))
+      .stdout(Stdio::piped())
       .spawn()?;
 
-    let mut rg_out = match rg_child.stdout.take() {
-      Some(handle) => handle,
-      None => {
-        // this should be a different status
-        return Err(tonic::Status::cancelled("could not take stdout"));
-      }
-    };
+    let result = String::from_utf8(rg_child.wait_with_output().await?.stdout)
+      .map_err(|_| tonic::Status::internal("utf8 parsing failed"))?;
 
-    let read_stdout = tokio::spawn(async move {
-      let mut buf = Vec::new();
-      let _ = rg_out.read_to_end(&mut buf).await;
-      buf
-    });
+    tracing::info!("returning value {}", result);
 
-    rg_child.wait().await?;
-    let vec = match read_stdout.await {
-      Ok(vec) => String::from_utf8(vec),
-      Err(_) => return Err(tonic::Status::cancelled("could not await stdout")),
-    };
-
-    let s = match vec {
-      Ok(string) => string,
-      Err(_) => return Err(tonic::Status::cancelled("could not stringify stdout")),
-    };
-    let reply = QueryResponse {
-      result: s,
-      machine_number: CLI_OPTS.machine_number,
-    };
-
-    // return reply
-    Ok(Response::new(reply))
+    Ok(Response::new(QueryResponse {
+      result,
+      machine_number: self.machine_number,
+    }))
   }
 }
 
-pub async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-  let addr: SocketAddr = V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), CLI_OPTS.port));
-  let query = MyQuery::default();
-
+pub async fn serve(port: u16, machine_number: u32) -> Result<(), Error> {
   Server::builder()
-    .add_service(QueryServer::new(query))
-    .serve(addr)
-    .await?;
-
-  Ok(())
+    .trace_fn(|request| {
+      info_span!(
+         "grpc_request",
+        method = %request.uri().path(),
+      )
+    })
+    .add_service(QueryServer::new(MyQuery { machine_number }))
+    .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), port)))
+    .await
 }

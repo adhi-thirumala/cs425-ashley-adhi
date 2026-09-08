@@ -1,54 +1,64 @@
 mod client;
 mod server;
 
-use clap::Parser;
-use std::{path::PathBuf, process::exit, sync::LazyLock};
+use clap::{Parser, Subcommand};
+use std::{path::PathBuf, process::exit};
 
 use crate::{client::client, server::serve};
 
 //clap - cli usage ./dgrep --port/-p <listening-port> --config/-c <filename-for-config (toml)> --logs/-l <directory for logs>
+
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version, about, long_about = None)]
 struct CliOpts {
-  #[arg(short, long)]
-  port: u16,
-
-  #[arg(short, long)]
-  config: PathBuf,
-
-  #[arg(short, long)]
-  log: PathBuf,
-
-  machine_number: u32,
-
-  client: bool,
+  #[command(subcommand)]
+  mode: Mode,
 }
 
-pub(crate) static CLI_OPTS: LazyLock<CliOpts> = LazyLock::new(|| CliOpts::parse());
+#[derive(Subcommand)]
+enum Mode {
+  Serve {
+    #[arg(short, long)]
+    port: u16,
+
+    #[arg(short, long)]
+    machine_number: u32,
+  },
+
+  Client {
+    #[arg(short, long)]
+    config: PathBuf,
+  },
+}
 
 fn main() {
-  if CLI_OPTS.client {
-    tokio::runtime::Builder::new_current_thread()
-      .enable_all()
-      .build()
-      .unwrap()
-      .block_on(async {
-        if let Err(e) = client().await {
-          eprintln!("client failed with error {}", e);
-          exit(1);
-        }
-      })
-  } else {
-    tokio::runtime::Builder::new_multi_thread()
+  let opts = CliOpts::parse();
+  match opts.mode {
+    Mode::Serve {
+      port,
+      machine_number,
+    } => tokio::runtime::Builder::new_multi_thread()
       .worker_threads(std::thread::available_parallelism().unwrap().get() - 1)
       .enable_all()
       .build()
       .unwrap()
       .block_on(async {
-        if let Err(e) = serve().await {
+        tracing_subscriber::fmt::init();
+        if let Err(e) = serve(port, machine_number).await {
           eprintln!("client failed with error {}", e);
           exit(1);
         }
-      })
+      }),
+    Mode::Client { config } => tokio::runtime::Builder::new_current_thread()
+      .enable_all()
+      .build()
+      .unwrap()
+      .block_on(async {
+        tracing_subscriber::fmt::init();
+        if let Err(e) = client(config).await {
+          eprintln!("client failed with error {}", e);
+          exit(1);
+        }
+      }),
   }
 }
