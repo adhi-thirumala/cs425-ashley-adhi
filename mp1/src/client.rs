@@ -1,9 +1,9 @@
-use futures::{future::try_join_all, stream::FuturesUnordered};
+use futures::{StreamExt, future::try_join_all, stream::FuturesUnordered};
 use hickory_resolver::Resolver;
 use query::QueryRequest;
 use query::query_client::QueryClient;
-use rustyline_async::{Readline, ReadlineEvent};
-use std::{net::IpAddr, sync::Arc};
+use rustyline_async::{Readline, ReadlineEvent, SharedWriter};
+use std::{io::Write, net::IpAddr, sync::Arc};
 use tonic::transport::Channel;
 
 pub mod query {
@@ -23,7 +23,7 @@ async fn client(hostnames: Vec<String>, port: u8) -> Result<(), anyhow::Error> {
   .into_iter() // and just take the first IP
   .map(|records| match records.iter().next() {
     Some(ip) => ip,
-    None => panic!("cannot find IP for a machine"),
+    None => panic!("cannot find IP for machine"),
   })
   .collect();
 
@@ -41,18 +41,14 @@ async fn client(hostnames: Vec<String>, port: u8) -> Result<(), anyhow::Error> {
   loop {
     match rl.readline().await {
       Ok(ReadlineEvent::Line(line)) => {
-        // something to hold all the results
-        let mut connections_clone = connections.clone();
-        let handle = request(line, &mut connections_clone).await;
-
-        // write all to output
+        request(line, &mut connections.clone(), &mut rl, stdout.clone()).await;
       }
       Ok(ReadlineEvent::Eof) => {
-        println!("Exiting...");
+        writeln!(stdout, "Exiting...");
         break;
       }
-      Ok(ReadlineEvent::Interrupted) => println!("^C"),
-      Err(err) => println!("Received err: {}", err),
+      Ok(ReadlineEvent::Interrupted) => writeln!(stdout, "^C")?,
+      Err(err) => writeln!(stdout, "Received err: {}", err)?,
     };
   }
 
@@ -63,22 +59,32 @@ async fn client(hostnames: Vec<String>, port: u8) -> Result<(), anyhow::Error> {
 async fn request(
   command: String,
   connections: &mut Vec<QueryClient<Channel>>,
-) -> Result<(), anyhow::Error> {
-  let req = Arc::new(tonic::Request::new(QueryRequest {
-    expression: command,
-  }));
+  rl: &mut Readline,
+  mut stdout: SharedWriter,
+) {
+  let mut futures = connections
+    .into_iter()
+    .map(|server| {
+      server.query(tonic::Request::new(QueryRequest {
+        expression: command.clone(),
+      }))
+    })
+    .collect::<FuturesUnordered<_>>();
 
-  // get a futures of each server's connection
-  let futures = connections.into_iter().map(|server| {
-    let r = *(req.clone());
-    server.query(r)
-  }).collect::<FuturesUnordered<_>>();
-
-  while let Some(result) = futures.iter_pin_ref().next().await? {
-
+  while let Some(resp) = futures.next().await {
+    match resp {
+      Ok(r) => {
+        let result = r.into_inner();
+        writeln!(
+          stdout,
+          "Output from Machine #{} \n{}",
+          result.machine_number, result.result
+        );
+        rl.flush();
+      }
+      Err(e) => {
+        writeln!(stdout, "request failed with error {} ", e.to_string());
+      }
+    };
   }
-  // let response = client.query(request).await?;
-
-  // println!("RESPONSE={:?}", response);
-  Ok(())
 }
