@@ -3,9 +3,9 @@ use futures::{StreamExt, future::try_join_all, stream::FuturesUnordered};
 use hickory_resolver::Resolver;
 use query::QueryRequest;
 use query::query_client::QueryClient;
-use rustyline_async::{Readline, ReadlineEvent, SharedWriter};
+//use rustyline_async::{Readline, ReadlineEvent, SharedWriter};
 use serde::Deserialize;
-use std::{error::Error, io::Write, path::PathBuf};
+use std::{error::Error, path::PathBuf}; //io::Write, path::PathBuf};
 use toml::from_str;
 use tonic::transport::Channel;
 
@@ -33,13 +33,13 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
       let lookup_ip = res.lookup_ip(&machine.hostname).await?;
       let ip = match lookup_ip.iter().next() {
         Some(ip) => {
-          tracing::info!("{} resolved to {}", machine.hostname, ip.to_string());
+          tracing::debug!("{} resolved to {}", machine.hostname, ip.to_string());
           ip
         }
         None => panic!("cannot find IP for machine"),
       };
       let uri = format!("http://{}:{}", ip.to_string(), machine.port);
-      tracing::info!("trying to connect to {}", uri);
+      tracing::debug!("trying to connect to {}", uri);
       let connection = match QueryClient::connect(uri).await {
         Ok(conn) => conn,
         Err(e) => {
@@ -51,7 +51,7 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
           bail!(e.to_string())
         }
       };
-      tracing::info!("made connection to {}", machine.hostname);
+      tracing::debug!("made connection to {}", machine.hostname);
       Ok::<_, anyhow::Error>(connection)
     }
   }))
@@ -108,5 +108,5 @@ async fn request(command: String, connections: &mut Vec<QueryClient<Channel>>) {
       }
     };
   }
-  tracing::info!("finished processing request");
+  tracing::debug!("finished processing request");
 }
