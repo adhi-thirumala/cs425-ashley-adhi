@@ -20,7 +20,7 @@ hickory-resolver = "0.26.2"
 prost = "0.14.4"
 rustyline-async = "0.4.9"
 serde = {version = "1.0.229", features = ["derive"]}
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["fs", "net", "process", "rt-multi-thread", "time"] }
 toml = "1.1.5"
 tonic = "0.14.6"
 tonic-prost = "0.14.6"
@@ -32,4 +32,5 @@ tonic-prost-build = "0.14.6"
 
 [package.metadata.deb]
 depends = "ripgrep"
+
 
