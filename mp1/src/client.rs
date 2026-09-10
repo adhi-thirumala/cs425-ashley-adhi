@@ -5,9 +5,9 @@ use query::QueryRequest;
 use query::query_client::QueryClient;
 //use rustyline_async::{Readline, ReadlineEvent, SharedWriter};
 use serde::Deserialize;
-use std::{error::Error, path::PathBuf}; //io::Write, path::PathBuf};
+use std::{error::Error, path::PathBuf, time::Duration}; //io::Write, path::PathBuf};
 use toml::from_str;
-use tonic::transport::Channel;
+use tonic::transport::{Channel, Endpoint};
 
 mod query {
   tonic::include_proto!("dgrep");
@@ -36,11 +36,19 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
           tracing::debug!("{} resolved to {}", machine.hostname, ip.to_string());
           ip
         }
-        None => panic!("cannot find IP for machine"),
+        //this feels stupid but not sure how to add a dummy connection in?
+        None => bail!("cannot find IP for machine"),
       };
       let uri = format!("http://{}:{}", ip.to_string(), machine.port);
       tracing::debug!("trying to connect to {}", uri);
-      let connection = match QueryClient::connect(uri).await {
+
+      let connection = match Endpoint::from_shared(uri)?
+        .http2_keep_alive_interval(Duration::from_secs(30))
+        .keep_alive_timeout(Duration::from_secs(5))
+        .keep_alive_while_idle(true)
+        .connect()
+        .await
+      {
         Ok(conn) => conn,
         Err(e) => {
           let mut source = e.source();
