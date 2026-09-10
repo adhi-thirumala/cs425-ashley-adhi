@@ -60,7 +60,7 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
         }
       };
       tracing::debug!("made connection to {}", machine.hostname);
-      Ok::<_, anyhow::Error>(QueryClient::connect(connection).await?)
+      Ok::<_, anyhow::Error>(QueryClient::new(connection))
     }
   }))
   .await?;
