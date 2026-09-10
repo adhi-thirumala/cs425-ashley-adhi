@@ -1,1 +1,7 @@
 distributed grep over logs on multiple machines
+
+toml format specified in ./config.toml and below
+
+[[machines]]
+hostname = <hostname>
+port = <port>
