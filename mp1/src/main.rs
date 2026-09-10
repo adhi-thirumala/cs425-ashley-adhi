@@ -11,9 +11,11 @@ use server::serve;
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
 struct CliOpts {
+  ///whether to serve or be the client
   #[command(subcommand)]
   mode: Mode,
 
+  /// number of threads used for tokio runtime
   #[arg(long, default_value_t = available_parallelism().expect("cant get num threads").get())]
   num_threads: usize,
 }
@@ -31,10 +33,13 @@ enum Mode {
     machine_number: u32,
   },
 
+  ///connect to RPC servers described in <config>
   Client {
+    ///TOML file stating hostnames and ports
     #[arg(short, long)]
     config: PathBuf,
 
+    ///query to be passed to grep
     query: String,
   },
 }
