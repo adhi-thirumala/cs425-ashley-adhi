@@ -33,4 +33,8 @@ tonic-prost-build = "0.14.6"
 [package.metadata.deb]
 depends = "ripgrep"
 
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 
