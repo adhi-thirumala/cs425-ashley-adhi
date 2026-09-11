@@ -5,3 +5,10 @@ toml format specified in ./config.toml and below
 [[machines]]
 hostname = <hostname>
 port = <port>
+
+instructions for deployment
+1. have cargo installed.
+2. run cargo build --release to build the binary
+3. scp the binary at target/release/dgrep to each binary
+4. run the binary on each server with ./dgrep serve --port <port> --machine-number <machine-number>
+5. run the client on any server or on your own machine with ./dgrep client --config <config.toml> "<grep-query>" (make sure to put it in quotes)
