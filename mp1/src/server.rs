@@ -1,10 +1,11 @@
 use anyhow::anyhow;
+use bytes::Bytes;
 use moka::future::Cache;
 use query::query_server::{Query, QueryServer};
 use query::{QueryRequest, QueryResponse};
 use std::net::SocketAddr::V4;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 use tokio::process::Command;
 use tonic::transport::Error;
 use tonic::{Request, Response, Status, transport::Server};
@@ -17,7 +18,7 @@ static FILENAME: OnceLock<String> = OnceLock::new();
 #[derive(Debug)]
 pub struct MyQuery {
   machine_number: u32,
-  cache: Cache<String, Arc<String>>,
+  cache: Cache<String, Bytes>,
 }
 
 #[tonic::async_trait]
@@ -27,32 +28,25 @@ impl Query for MyQuery {
 
     let result = self
       .cache
-      .try_get_with(expression.clone(), async move {
-        Ok(Arc::new(
-          String::from_utf8(
-            Command::new("grep")
-              .arg(expression)
-              .arg(FILENAME.get_or_init(|| format!("machine.{}.log", self.machine_number)))
-              .output()
-              .await
-              .map_err(|e| anyhow!(format!("failed to run grep. error: {}", e.to_string())))?
-              .stdout,
-          )
-          .map_err(|e| {
-            anyhow!(format!(
-              "failed to convert output to utf8 with error {}",
-              e.to_string()
-            ))
-          })?,
+      .try_get_with_by_ref(&expression, async {
+        Ok(Bytes::from(
+          Command::new("grep")
+            .arg("--")
+            .arg(&expression)
+            .arg(FILENAME.get_or_init(|| format!("machine.{}.log", self.machine_number)))
+            .output()
+            .await
+            .map_err(|e| anyhow!(format!("failed to run grep. error: {}", e.to_string())))?
+            .stdout,
         ))
       })
       .await
       .map_err(|e: std::sync::Arc<anyhow::Error>| Status::internal(e.to_string()))?;
 
-    tracing::debug!("returning value {}", result);
+    tracing::debug!("returning value {:#?}", result);
 
     Ok(Response::new(QueryResponse {
-      result: result.to_string(),
+      result: result,
       machine_number: self.machine_number,
     }))
   }

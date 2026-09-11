@@ -10,6 +10,6 @@ message QueryRequest {
 }
 
 message QueryResponse {
-    string result = 1;
-    uint32 machine_number = 2;
+    uint32 machine_number = 1;
+    bytes result = 2;
 }
