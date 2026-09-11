@@ -1,9 +1,10 @@
+use anyhow::anyhow;
+use moka::future::Cache;
 use query::query_server::{Query, QueryServer};
 use query::{QueryRequest, QueryResponse};
 use std::net::SocketAddr::V4;
 use std::net::{Ipv4Addr, SocketAddrV4};
-use std::process::Stdio;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use tokio::process::Command;
 use tonic::transport::Error;
 use tonic::{Request, Response, Status, transport::Server};
@@ -13,36 +14,61 @@ pub mod query {
 
 static FILENAME: OnceLock<String> = OnceLock::new();
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct MyQuery {
   machine_number: u32,
+  cache: Cache<String, Arc<String>>,
 }
 
 #[tonic::async_trait]
 impl Query for MyQuery {
   async fn query(&self, request: Request<QueryRequest>) -> Result<Response<QueryResponse>, Status> {
     let expression = request.into_inner().expression;
-    let rg_child = Command::new("grep")
-      .arg(expression)
-      .arg(FILENAME.get_or_init(|| format!("machine.{}.log", self.machine_number)))
-      .stdout(Stdio::piped())
-      .spawn()?;
 
-    let result = String::from_utf8(rg_child.wait_with_output().await?.stdout)
-      .map_err(|_| tonic::Status::internal("utf8 parsing failed"))?;
+    let result = self
+      .cache
+      .try_get_with(expression.clone(), async move {
+        Ok(Arc::new(
+          String::from_utf8(
+            Command::new("grep")
+              .arg(expression)
+              .arg(FILENAME.get_or_init(|| format!("machine.{}.log", self.machine_number)))
+              .output()
+              .await
+              .map_err(|e| anyhow!(format!("failed to run grep. error: {}", e.to_string())))?
+              .stdout,
+          )
+          .map_err(|e| {
+            anyhow!(format!(
+              "failed to convert output to utf8 with error {}",
+              e.to_string()
+            ))
+          })?,
+        ))
+      })
+      .await
+      .map_err(|e: std::sync::Arc<anyhow::Error>| Status::internal(e.to_string()))?;
 
     tracing::debug!("returning value {}", result);
 
     Ok(Response::new(QueryResponse {
-      result,
+      result: result.to_string(),
       machine_number: self.machine_number,
     }))
   }
 }
 
 pub async fn serve(port: u16, machine_number: u32) -> Result<(), Error> {
+  let cache = Cache::new(150);
   Server::builder()
-    .add_service(QueryServer::new(MyQuery { machine_number }))
+    .add_service(
+      QueryServer::new(MyQuery {
+        machine_number,
+        cache: cache.clone(),
+      })
+      .max_decoding_message_size(crate::HUNDREDMB)
+      .max_encoding_message_size(crate::HUNDREDMB),
+    )
     .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), port)))
     .await
 }
