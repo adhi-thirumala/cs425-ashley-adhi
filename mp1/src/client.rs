@@ -101,11 +101,12 @@ async fn request(command: String, connections: &mut Vec<QueryClient<Channel>>) {
       }))
     })
     .collect::<FuturesUnordered<_>>();
-
+  let mut summary = Vec::new();
   while let Some(resp) = futures.next().await {
     match resp {
       Ok(r) => {
         let result = r.into_inner();
+        summary.push((result.machine_number, result.result.lines().count()));
         let _ = println!(
           "Output from Machine #{} \n{}",
           result.machine_number, result.result
@@ -116,5 +117,18 @@ async fn request(command: String, connections: &mut Vec<QueryClient<Channel>>) {
       }
     };
   }
+  summary.iter().for_each(|(machine_number, line_count)| {
+    println!(
+      "Filename: machine.{}.log\nMatch count: {}",
+      machine_number, line_count
+    );
+  });
+  println!(
+    "Total matches: {}",
+    summary
+      .into_iter()
+      .fold((0, 0), |acc, x| (0, acc.1 + x.1))
+      .1
+  );
   tracing::debug!("finished processing request");
 }
