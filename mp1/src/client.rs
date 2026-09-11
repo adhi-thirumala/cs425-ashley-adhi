@@ -5,7 +5,12 @@ use query::QueryRequest;
 use query::query_client::QueryClient;
 //use rustyline_async::{Readline, ReadlineEvent, SharedWriter};
 use serde::Deserialize;
-use std::{error::Error, path::PathBuf, time::Duration}; //io::Write, path::PathBuf};
+use std::{
+  error::Error,
+  io::{Write, stdout},
+  path::PathBuf,
+  time::Duration,
+}; //io::Write, path::PathBuf};
 use toml::from_str;
 use tonic::transport::{Channel, Endpoint};
 
@@ -110,11 +115,13 @@ async fn request(command: String, connections: &mut Vec<QueryClient<Channel>>) {
     match resp {
       Ok(r) => {
         let result = r.into_inner();
-        summary.push((result.machine_number, result.result.lines().count()));
-        let _ = println!(
-          "Output from Machine #{} \n{}",
-          result.machine_number, result.result
-        );
+        summary.push((
+          result.machine_number,
+          result.result.iter().filter(|&&b| b == b'\n').count(),
+        ));
+        let _ = println!("Output from Machine #{}", result.machine_number);
+        let _ = stdout().write_all(&result.result);
+        let _ = stdout().flush();
       }
       Err(e) => {
         tracing::error!("request failed with error {} ", e.to_string());
