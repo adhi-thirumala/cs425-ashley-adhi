@@ -11,6 +11,7 @@ use std::{
   path::PathBuf,
   time::Duration,
 }; //io::Write, path::PathBuf};
+use tokio::time::Instant;
 use toml::from_str;
 use tonic::transport::{Channel, Endpoint};
 
@@ -97,8 +98,9 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
 
   rl.flush()?;
     */
-
+  let start = Instant::now();
   request(query, &mut connections).await;
+  tracing::debug!("query took {:?}", start.elapsed());
   Ok(())
 }
 
