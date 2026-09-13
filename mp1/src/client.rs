@@ -4,7 +4,7 @@ use query::QueryRequest;
 use query::query_client::QueryClient;
 use serde::Deserialize;
 use std::sync::{
-  Arc,
+  Arc, OnceLock,
   atomic::{AtomicUsize, Ordering},
 };
 use std::{
@@ -40,6 +40,7 @@ struct Summary {
 }
 
 static DONE_PRINTING: AtomicUsize = AtomicUsize::new(0);
+static OVERALL_LATENCY: OnceLock<Duration> = OnceLock::new();
 
 pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error> {
   tracing::debug!("running grep query {}", query);
@@ -81,9 +82,11 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
     },
   );
   println!(
-    "Total: {}",
-    summaries.into_iter().fold(0, |acc, x| acc + x.line_count)
+    "Total: {}\nElapsed time: {:?}",
+    summaries.into_iter().fold(0, |acc, x| acc + x.line_count),
+    OVERALL_LATENCY.get().unwrap_or(&Duration::from_secs(0)),
   );
+
   Ok(())
 }
 
@@ -160,7 +163,7 @@ async fn process(
     }
   };
   if DONE_PRINTING.fetch_sub(1, Ordering::SeqCst) == 1 {
-    tracing::debug!("all queries took {:?}", start_time.elapsed());
+    let _ = OVERALL_LATENCY.set(start_time.elapsed());
   }
   //cheap clone bc bytes::Bytes is reference counted internally
   let result = resp.result.clone();
