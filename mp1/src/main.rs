@@ -1,14 +1,9 @@
-mod client;
-mod server;
-
 use clap::{Parser, Subcommand};
 use std::thread::available_parallelism;
 use std::{path::PathBuf, process::exit};
 
-use client::client;
-use server::serve;
-
-pub(crate) static HUNDREDMB: usize = 100 * 1024 * 1024;
+use dgrep::client::client;
+use dgrep::server::serve;
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]

@@ -3,7 +3,6 @@ use futures::{StreamExt, future::try_join_all, stream::FuturesUnordered};
 use hickory_resolver::Resolver;
 use query::QueryRequest;
 use query::query_client::QueryClient;
-//use rustyline_async::{Readline, ReadlineEvent, SharedWriter};
 use serde::Deserialize;
 use std::{
   error::Error,
@@ -76,28 +75,6 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
   }))
   .await?;
 
-  /*
-
-  let (mut rl, mut stdout) = Readline::new("> dgrep ".into())?;
-
-  rl.should_print_line_on(true, true);
-
-  loop {
-    match rl.readline().await {
-      Ok(ReadlineEvent::Line(line)) => {
-        request(line, &mut connections.clone(), &mut rl, stdout.clone()).await;
-      }
-      Ok(ReadlineEvent::Eof) => {
-        writeln!(stdout, "Exiting...")?;
-        break;
-      }
-      Ok(ReadlineEvent::Interrupted) => writeln!(stdout, "^C")?,
-      Err(err) => tracing::error!("Received err: {}", err),
-    };
-  }
-
-  rl.flush()?;
-    */
   let start = Instant::now();
   request(query, &mut connections).await;
   tracing::debug!("query took {:?}", start.elapsed());
@@ -118,11 +95,12 @@ async fn request(command: String, connections: &mut Vec<QueryClient<Channel>>) {
     match resp {
       Ok(r) => {
         let result = r.into_inner();
+        let line_count = result.result.iter().filter(|&&b| b == b'\n').count();
         summary.push((
           result.machine_number,
-          result.result.iter().filter(|&&b| b == b'\n').count(),
+          line_count,
         ));
-        let _ = println!("Output from Machine #{}", result.machine_number);
+        let _ = println!("machine.{}.log: {}", result.machine_number, line_count);
         let _ = stdout().write_all(&result.result);
         let _ = stdout().flush();
       }
@@ -133,12 +111,12 @@ async fn request(command: String, connections: &mut Vec<QueryClient<Channel>>) {
   }
   summary.iter().for_each(|(machine_number, line_count)| {
     println!(
-      "Filename: machine.{}.log\nMatch count: {}",
+      "machine.{}.log: {}",
       machine_number, line_count
     );
   });
   println!(
-    "Total matches: {}",
+    "Total: {}",
     summary
       .into_iter()
       .fold((0, 0), |acc, x| (0, acc.1 + x.1))
