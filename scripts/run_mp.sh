@@ -1,4 +1,4 @@
-#!/usr/bin/bash
+#!/usr/bin/env bash
 
 if [[ $# -lt 1 ]]; then
     echo "Not enough args; usage: ./run_mp.sh <machine_number> [port] [RUST_LOG]"
@@ -16,7 +16,7 @@ else
 fi
 
 ssh "425-VM$machine" "$remote_cmd" &
-
+sleep 0.1   # sorry adhi
 echo -n "Machine $machine - PID: "
 ssh "425-VM$machine" "pgrep dgrep"
 echo
