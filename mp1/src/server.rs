@@ -29,11 +29,13 @@ impl Query for MyQuery {
     let result = self
       .cache
       .try_get_with_by_ref(&expression, async {
+        let mut command = Command::new("grep");
+        command
+          .args(shlex::split(&expression).ok_or_else(|| Status::internal("invalid grep command"))?)
+          .arg(FILENAME.get_or_init(|| format!("machine.{}.log", self.machine_number)));
+        tracing::debug!("running grep command {:?}", command.as_std());
         Ok(Bytes::from(
-          Command::new("grep")
-            .arg("--")
-            .arg(&expression)
-            .arg(FILENAME.get_or_init(|| format!("machine.{}.log", self.machine_number)))
+          command
             .output()
             .await
             .map_err(|e| anyhow!(format!("failed to run grep. error: {}", e.to_string())))?

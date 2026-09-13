@@ -1,12 +1,22 @@
-#! /usr/bin/bash
-if [[ $# == 0 ]]; then
-    echo "not enough args; usage ./run_mp.sh <machine_number> <port (optional)>"
+#!/usr/bin/bash
+
+if [[ $# -lt 1 ]]; then
+    echo "Not enough args; usage: ./run_mp.sh <machine_number> [port] [RUST_LOG]"
     exit 1
 fi
-port=8080
-if [[ $# == 2 ]]; then
-    port=$2
+
+machine="$1"
+port="${2:-8080}"
+rust_log="${3:-}"
+
+if [[ -n "$rust_log" ]]; then
+    remote_cmd="RUST_LOG=$(printf '%q' "$rust_log") ./dgrep serve --port $port --machine-number $machine > dgrep.log 2>&1"
+else
+    remote_cmd="./dgrep serve --port $port --machine-number $machine > dgrep.log 2>&1"
 fi
-ssh 425-VM$1 "./dgrep serve --port $port --machine-number $1"&
-echo -n "Machine $1 - PID: "
-ssh 425-VM$1 "pgrep dgrep"
+
+ssh "425-VM$machine" "$remote_cmd" &
+
+echo -n "Machine $machine - PID: "
+ssh "425-VM$machine" "pgrep dgrep"
+echo

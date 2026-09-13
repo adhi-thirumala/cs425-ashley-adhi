@@ -393,6 +393,7 @@ dependencies = [
  "prost",
  "rustyline-async",
  "serde",
+ "shlex",
  "tokio",
  "toml",
  "tonic",

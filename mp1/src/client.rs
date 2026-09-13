@@ -28,6 +28,7 @@ struct Machine {
 }
 
 pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error> {
+  tracing::debug!("running grep query {}", query);
   let machines: Config = from_str(&tokio::fs::read_to_string(&config).await?)?;
   let resolver = Resolver::builder_tokio()?.build()?;
 
