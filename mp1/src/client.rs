@@ -1,12 +1,10 @@
 use anyhow::bail;
+use append_only_vec::AppendOnlyVec;
 use hickory_resolver::{Resolver, net::runtime::TokioRuntimeProvider};
 use query::QueryRequest;
 use query::query_client::QueryClient;
 use serde::Deserialize;
-use std::sync::{
-  Arc, OnceLock,
-  atomic::{AtomicUsize, Ordering},
-};
+use std::sync::Arc;
 use std::{
   error::Error,
   io::{Stdout, Write, stdout},
@@ -39,17 +37,14 @@ struct Summary {
   line_count: usize,
 }
 
-static DONE_PRINTING: AtomicUsize = AtomicUsize::new(0);
-static OVERALL_LATENCY: OnceLock<Duration> = OnceLock::new();
-
 pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error> {
   tracing::debug!("running grep query {}", query);
   let machines: Config = from_str(&tokio::fs::read_to_string(&config).await?)?;
   let resolver = Resolver::builder_tokio()?.build()?;
   let stdout = Arc::new(Mutex::new(stdout()));
   let start = Arc::new(Instant::now());
+  let times = Arc::new(AppendOnlyVec::<Duration>::new());
   // async make connections
-  DONE_PRINTING.store(machines.machines.len(), Ordering::SeqCst);
   let mut handles = machines
     .machines
     .into_iter()
@@ -58,7 +53,8 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
       let stdout = stdout.clone();
       let resolver = resolver.clone();
       let start = start.clone();
-      async move { process(query, stdout, machine, resolver, start).await }
+      let times = times.clone();
+      async move { process(query, stdout, machine, resolver, start, times).await }
     })
     .collect::<JoinSet<_>>();
 
@@ -84,7 +80,7 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
   println!(
     "Total: {}\nElapsed time: {:?}",
     summaries.into_iter().fold(0, |acc, x| acc + x.line_count),
-    OVERALL_LATENCY.get().unwrap_or(&Duration::from_secs(0)),
+    times.iter().max(), //biggest time is the last one to happen
   );
 
   Ok(())
@@ -97,6 +93,7 @@ async fn process(
   machine: Machine,
   resolver: Resolver<TokioRuntimeProvider>,
   start_time: Arc<Instant>,
+  times: Arc<AppendOnlyVec<Duration>>,
 ) -> anyhow::Result<Summary> {
   let lookup_ip = match resolver.lookup_ip(&machine.hostname).await {
     Ok(li) => li,
@@ -162,9 +159,11 @@ async fn process(
       );
     }
   };
-  if DONE_PRINTING.fetch_sub(1, Ordering::SeqCst) == 1 {
-    let _ = OVERALL_LATENCY.set(start_time.elapsed());
-  }
+
+  //push all times of finishing since they all take the same start point as the beginning - the ones
+  //who fail don't push so we can just take the max of the ones that make it here.
+  times.push(start_time.elapsed());
+
   //cheap clone bc bytes::Bytes is reference counted internally
   let result = resp.result.clone();
 
