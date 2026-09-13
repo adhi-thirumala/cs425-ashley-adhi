@@ -159,7 +159,7 @@ async fn process(
       );
     }
   };
-  if DONE_PRINTING.fetch_sub(1, Ordering::SeqCst) == 0 {
+  if DONE_PRINTING.fetch_sub(1, Ordering::SeqCst) == 1 {
     tracing::debug!("all queries took {:?}", start_time.elapsed());
   }
   //cheap clone bc bytes::Bytes is reference counted internally
