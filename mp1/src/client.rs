@@ -3,11 +3,14 @@ use hickory_resolver::{Resolver, net::runtime::TokioRuntimeProvider};
 use query::QueryRequest;
 use query::query_client::QueryClient;
 use serde::Deserialize;
+use std::sync::{
+  Arc,
+  atomic::{AtomicUsize, Ordering},
+};
 use std::{
   error::Error,
   io::{Stdout, Write, stdout},
   path::PathBuf,
-  sync::Arc,
   time::Duration,
 };
 use tokio::{
@@ -36,13 +39,16 @@ struct Summary {
   line_count: usize,
 }
 
+static DONE_PRINTING: AtomicUsize = AtomicUsize::new(0);
+
 pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error> {
   tracing::debug!("running grep query {}", query);
   let machines: Config = from_str(&tokio::fs::read_to_string(&config).await?)?;
   let resolver = Resolver::builder_tokio()?.build()?;
   let stdout = Arc::new(Mutex::new(stdout()));
-  let start = Instant::now();
+  let start = Arc::new(Instant::now());
   // async make connections
+  DONE_PRINTING.store(machines.machines.len(), Ordering::SeqCst);
   let mut handles = machines
     .machines
     .into_iter()
@@ -50,7 +56,8 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
       let query = query.clone();
       let stdout = stdout.clone();
       let resolver = resolver.clone();
-      async move { process(query, stdout, machine, resolver).await }
+      let start = start.clone();
+      async move { process(query, stdout, machine, resolver, start).await }
     })
     .collect::<JoinSet<_>>();
 
@@ -77,7 +84,6 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
     "Total: {}",
     summaries.into_iter().fold(0, |acc, x| acc + x.line_count)
   );
-  tracing::debug!("query took {:?}", start.elapsed());
   Ok(())
 }
 
@@ -87,6 +93,7 @@ async fn process(
   stdout: Arc<Mutex<Stdout>>,
   machine: Machine,
   resolver: Resolver<TokioRuntimeProvider>,
+  start_time: Arc<Instant>,
 ) -> anyhow::Result<Summary> {
   let lookup_ip = match resolver.lookup_ip(&machine.hostname).await {
     Ok(li) => li,
@@ -152,6 +159,9 @@ async fn process(
       );
     }
   };
+  if DONE_PRINTING.fetch_sub(1, Ordering::SeqCst) == 0 {
+    tracing::debug!("all queries took {:?}", start_time.elapsed());
+  }
   //cheap clone bc bytes::Bytes is reference counted internally
   let result = resp.result.clone();
 
