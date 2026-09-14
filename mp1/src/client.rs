@@ -67,6 +67,7 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
       Err(e) => tracing::error!("join error??: {}", e.to_string()),
     }
   }
+  println!("Summary:");
   summaries.sort_unstable_by(|a, b| a.machine_number.cmp(&b.machine_number));
   summaries.iter().for_each(
     |Summary {
