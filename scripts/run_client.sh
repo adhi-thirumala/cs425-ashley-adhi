@@ -8,4 +8,4 @@ fi
 machine="$1"
 query="$2"
 
-ssh "425-VM$machine" "./dgrep client --config config.toml \"$query\"" 
+ssh "425-VM$machine" "./dgrep client --config config.toml -- \"$query\"" 

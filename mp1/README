@@ -36,3 +36,4 @@ run tests in a single thread
 ```
 cargo test -- --test-threads=1
 ```
+they're slow and can take a few minutes to run
