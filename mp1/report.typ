@@ -16,6 +16,18 @@
   number-align: right,
 )
 
+// Report: Submit a report of less than 1 page (12 pt font, typed only - no
+// handwritten reports please!). Briefly describe your design (algorithm used), very
+// briefly describe your unit tests (you don’t need to detail each of them), and the
+// average query latency (defined as time for the last machine to respond with the
+// last byte to the query) when 4 machines each store 60 MB log files. Plot the
+// latency for (i) frequent, (ii) infrequent, and (iii) rare queries. Make sure you run at
+// least 5 trials per data point, and plot both average and standard deviation. (In the
+// past, students typically lost points in MPs because they didn’t plot standard
+// deviations. Standard deviations should always be plotted as “error bars”
+// alongside average. Do not plot SD as a separate plot from average – it is hard to
+// reconcile the two.)
+
 #import "@preview/lilaq:0.6.0" as lq
 
 #let mean(values) = values.sum() / values.len()
@@ -51,10 +63,13 @@
   standard-deviation: sample-standard-deviation(series.values),
 ))
 
-= Design (algorithm)
-Our design was fairly simple. We utilized Tokio and Tonic (the Tokio-provided gRPC implementation) to implement a client-server architecture. Each server runs a gRPC server that accepts client connections, and the client makes connections to each of the servers, sends the request, and prints out the relevant outputs. The client parses a TOML file with all of the hostname/port pairs, makes connections in seperate Tokio tasks, and then gets the output. A strong optimization that we made was making the protobuf field for the response a bytes array instead of a string. This allowed us to eliminate many expensive `String` copies on the server side as well as the client side since we parsed it as the `bytes::Bytes` type. This type is naturally reference counted which allows us to cheaply clone it and serialize it. 
-= Unit tests
-asdhley explain
+= Design
+Our design was fairly simple. We utilized Tokio and Tonic (the Tokio-provided gRPC implementation) to implement a client-server architecture. Each server runs a gRPC server that accepts client connections, and the client makes connections to each of the servers, sends the request, and prints out the relevant outputs. The client parses a TOML file with all of the hostname/port pairs, makes connections in seperate Tokio tasks, and then gets the output. 
+
+A strong optimization that we made was making the protobuf field for the response a bytes array instead of a string. This allowed us to eliminate many expensive `String` copies on the server side as well as the client side since we parsed it as the `bytes::Bytes` type. This type is naturally reference counted which allows us to cheaply clone it and serialize it. 
+= "Unit" tests
+The unit tests `scp` a log file to every machine, run a query, and confirm the results are what we expect.  The queries "GET", "cart", "grant", and "20.231.16" represent frequent (1,625,405 matches), infrequent (352,989 matches), rare (4,479 matches), and extra-rare (11 matches), respectively.  All unit tests capture the response received by the client, parse out the summary section, and confirm that the counts per-machine are as expected.  The extra-rare query also checks the matches against a ground truth, and checks that machines with no matching logs are handled correctly.
+
 = Average query latency
 In figure 1, latency numbers for frequent, infrequent, and rare queries are shown. The queries were as such. Frequent was a search for the string "GET", infrequent was a search for the string "cart", and rare was a search for "403". Our frequent query was much more present in our data, and this shows in how our frequent query took around triple the time of our less frequent queries.
 #figure(
