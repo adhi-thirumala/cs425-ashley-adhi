@@ -57,3 +57,8 @@ minimum:
 - each time a failure is detected or communicated
 - each time a node suspects another node "at the VM terminal of the syspecting node"
 - each time a message is dropped at the receiver
+
+# abcdef
+- fix VM1 as the introducer
+- each node maintains their own membership list and heartbeats to another
+- awareness of new nodes comes from
