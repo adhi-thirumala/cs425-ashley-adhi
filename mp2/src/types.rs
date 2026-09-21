@@ -1,7 +1,9 @@
 use std::{net::IpAddr, time::SystemTime};
 
 pub(crate) struct NodeID {
-    timestamp: u64,
+    timestamp: SystemTime,
     ip: IpAddr,
     port: u16,
 }
+
+// TODO: implement From trait from the pbuf thing here
