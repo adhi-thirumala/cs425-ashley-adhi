@@ -6,6 +6,7 @@ use dshared::{MAX_MESSAGE_SIZE, Machine, into_machines};
 use hickory_resolver::{Resolver, net::runtime::TokioRuntimeProvider};
 use std::sync::Arc;
 use std::{
+  error::Error,
   io::{Stdout, Write, stdout},
   path::PathBuf,
   time::Duration,
