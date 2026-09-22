@@ -1,32 +1,44 @@
-use std::{
-    fmt::Display,
-    net::IpAddr,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use anyhow::anyhow;
+use std::{fmt::Display, net::IpAddr};
 
-
+pub(crate) mod health {
+  tonic::include_proto!("health.v1");
+}
 
 pub(crate) struct NodeID {
-    timestamp: SystemTime,
-    ip: IpAddr,
-    port: u16,
+  ip: IpAddr,
+  version: u32,
+  port: u16,
 }
 
 impl Display for NodeID {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "IP: {}, Port: {}, Timestamp: {}",
-            self.ip,
-            self.port,
-            self.timestamp
-                .duration_since(UNIX_EPOCH)
-                .expect("if system time before 1970 just nuke everything")
-                .as_secs()
-        )
-    }
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(
+      f,
+      "IP: {}, Port: {}, Version: {}",
+      self.ip, self.port, self.version,
+    )
+  }
 }
 
-impl From<heal>
+impl TryFrom<health::NodeId> for NodeID {
+  type Error = anyhow::Error;
+  fn try_from(n: health::NodeId) -> Result<Self, Self::Error> {
+    let ip = match n.addr.ok_or(anyhow!("not an ip address"))? {
+      health::node_id::Addr::V4(num) => IpAddr::V4(num.into()),
+      health::node_id::Addr::V6(items) => {
+        let nums: [u8; 16] = items
+          .try_into()
+          .map_err(|_| anyhow!("wrong number of bytes in v6 byte array"))?;
+        IpAddr::V6(nums.into())
+      }
+    };
+    Ok(NodeID {
+      ip: ip,
+      version: n.version,
+      port: n.port.try_into().map_err(|_| anyhow!("port num too big"))?,
+    })
+  }
+}
 
 // TODO: implement From trait from the pbuf thing here
