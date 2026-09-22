@@ -1,9 +1,9 @@
 use anyhow::bail;
 use append_only_vec::AppendOnlyVec;
+use dshared::{MAX_MESSAGE_SIZE, Machine, into_machines};
 use hickory_resolver::{Resolver, net::runtime::TokioRuntimeProvider};
 use query::QueryRequest;
 use query::query_client::QueryClient;
-use serde::Deserialize;
 use std::sync::Arc;
 use std::{
   error::Error,
@@ -16,20 +16,10 @@ use tokio::{
   task::{JoinSet, spawn_blocking},
   time::Instant,
 };
-use toml::from_str;
 use tonic::transport::Endpoint;
 
 mod query {
   tonic::include_proto!("dgrep");
-}
-#[derive(Deserialize)]
-struct Config {
-  machines: Vec<Machine>,
-}
-#[derive(Deserialize)]
-struct Machine {
-  hostname: String,
-  port: u16,
 }
 
 struct Summary {
@@ -39,14 +29,13 @@ struct Summary {
 
 pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error> {
   tracing::debug!("running grep query {}", query);
-  let machines: Config = from_str(&tokio::fs::read_to_string(&config).await?)?;
+  let machines = into_machines(config).await?;
   let resolver = Resolver::builder_tokio()?.build()?;
   let stdout = Arc::new(Mutex::new(stdout()));
   let start = Arc::new(Instant::now());
   let times = Arc::new(AppendOnlyVec::<Duration>::new());
   // async make connections
   let mut handles = machines
-    .machines
     .into_iter()
     .map(|machine| {
       let query = query.clone();
@@ -128,8 +117,8 @@ async fn process(
     .await
   {
     Ok(conn) => QueryClient::new(conn)
-      .max_decoding_message_size(crate::HUNDREDMB)
-      .max_encoding_message_size(crate::HUNDREDMB),
+      .max_decoding_message_size(MAX_MESSAGE_SIZE)
+      .max_encoding_message_size(MAX_MESSAGE_SIZE),
     Err(e) => {
       let mut source = e.source();
       while let Some(src) = source {

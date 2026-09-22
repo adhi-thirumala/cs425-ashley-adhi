@@ -1,4 +1,5 @@
 use bytes::Bytes;
+use dshared::MAX_MESSAGE_SIZE;
 use query::query_server::{Query, QueryServer};
 use query::{QueryRequest, QueryResponse};
 use std::net::SocketAddr::V4;
@@ -7,9 +8,6 @@ use std::sync::OnceLock;
 use tokio::process::Command;
 use tonic::transport::Error;
 use tonic::{Request, Response, Status, transport::Server};
-pub mod query {
-  tonic::include_proto!("dgrep");
-}
 
 static FILENAME: OnceLock<String> = OnceLock::new();
 
@@ -51,8 +49,8 @@ pub async fn serve(port: u16, machine_number: u32) -> Result<(), Error> {
   Server::builder()
     .add_service(
       QueryServer::new(MyQuery { machine_number })
-        .max_decoding_message_size(crate::HUNDREDMB)
-        .max_encoding_message_size(crate::HUNDREDMB),
+        .max_decoding_message_size(MAX_MESSAGE_SIZE)
+        .max_encoding_message_size(MAX_MESSAGE_SIZE),
     )
     .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), port)))
     .await

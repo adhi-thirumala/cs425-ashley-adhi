@@ -1,9 +1,16 @@
+mod client;
+mod server;
+
 use clap::{Parser, Subcommand};
+use client::client;
+use dshared::runtime;
+use server::serve;
 use std::thread::available_parallelism;
 use std::{path::PathBuf, process::exit};
 
-use dgrep::client::client;
-use dgrep::server::serve;
+pub(crate) mod query {
+  tonic::include_proto!("dgrep");
+}
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -40,18 +47,6 @@ enum Mode {
     query: String,
   },
 }
-
-macro_rules! runtime {
-     ($n: expr,  $body: block) => {{
-    tracing_subscriber::fmt::init();
-    tokio::runtime::Builder::new_multi_thread()
-      .worker_threads($n)
-      .enable_all()
-      .build()
-      .unwrap()
-      .block_on(async $body)
-     }
- }}
 
 fn main() {
   let opts = CliOpts::parse();
