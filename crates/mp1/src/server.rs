@@ -1,12 +1,12 @@
+use crate::query::query_server::{Query, QueryServer};
+use crate::query::{QueryRequest, QueryResponse};
+use anyhow::{Result, anyhow};
 use bytes::Bytes;
 use dshared::MAX_MESSAGE_SIZE;
-use query::query_server::{Query, QueryServer};
-use query::{QueryRequest, QueryResponse};
 use std::net::SocketAddr::V4;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::OnceLock;
 use tokio::process::Command;
-use tonic::transport::Error;
 use tonic::{Request, Response, Status, transport::Server};
 
 static FILENAME: OnceLock<String> = OnceLock::new();
@@ -45,7 +45,7 @@ impl Query for MyQuery {
   }
 }
 
-pub async fn serve(port: u16, machine_number: u32) -> Result<(), Error> {
+pub async fn serve(port: u16, machine_number: u32) -> Result<()> {
   Server::builder()
     .add_service(
       QueryServer::new(MyQuery { machine_number })
@@ -54,4 +54,5 @@ pub async fn serve(port: u16, machine_number: u32) -> Result<(), Error> {
     )
     .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), port)))
     .await
+    .map_err(|e| anyhow!(e.to_string()))
 }
