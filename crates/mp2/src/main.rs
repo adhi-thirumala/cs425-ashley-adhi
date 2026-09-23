@@ -1,8 +1,12 @@
 mod types;
+mod membership;
 
-mod query {
-  tonic::include_proto!("health.v1");
-}
+
 fn main() {
     println!("Hello, world!");
+    
+    // tokio select so when one goes down they all go down
+    
+
+    // Ok(())
 }

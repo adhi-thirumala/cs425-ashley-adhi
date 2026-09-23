@@ -106,6 +106,7 @@ the crash stuff or whatever
 
 # Misc
 - we will treat leaves as failures--they will crash themselves or whatever
+- running the program spawns the gossip service as a background and also a repl for running commands
 
 # Open
 - how to tell if `t_cleanup` and `t_fail` and `t_suspicion` (whatever) have passed without busy waiting
