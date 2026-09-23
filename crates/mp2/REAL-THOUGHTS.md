@@ -113,3 +113,4 @@ the crash stuff or whatever
     - remove: if a machine fails, how to properly increment version number on rejoin
     - mark status: dead entry that should not be gossiped
 - in gossip+S: how do nodes come back alive after failing?  do they?
+- how do you cancel a timer (do you need to?)
