@@ -1,9 +1,9 @@
+use crate::query::QueryRequest;
+use crate::query::query_client::QueryClient;
 use anyhow::bail;
 use append_only_vec::AppendOnlyVec;
 use dshared::{MAX_MESSAGE_SIZE, Machine, into_machines};
 use hickory_resolver::{Resolver, net::runtime::TokioRuntimeProvider};
-use query::QueryRequest;
-use query::query_client::QueryClient;
 use std::sync::Arc;
 use std::{
   error::Error,
