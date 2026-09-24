@@ -59,7 +59,7 @@ impl MembershipList {
       }
       None => {
         self.insert(member.clone(), health.clone());
-        tokio::spawn(async move { check_fail(member, health, sender) });
+        tokio::spawn(async move { check_fail(member, health, sender).await });
       }
     }
   }
