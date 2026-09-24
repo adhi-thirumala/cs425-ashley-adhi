@@ -2,23 +2,65 @@ syntax = "proto3";
 package health.v1;
 
 import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
 
 service MembershipService {
-  rpc Gossip (NodeId) returns (google.protobuf.Empty);
-  rpc Control (Config) returns (google.protobuf.Empty);
+  rpc Gossip(GossipRequest) returns (GossipResponse);
+  rpc Control(ControlRequest) returns (ControlResponse);
 }
 
-message NodeId {
-  // do we need to send drop_rate and suspicion_enabled?
+message GossipRequest {
+  repeated Node nodes = 1;
+}
+
+message Node {
   oneof addr {
     fixed32 v4 = 2;
     bytes v6 = 3;
   }
-  uint32 version = 1;
+  google.protobuf.Timestamp time = 1;
   uint32 port = 4;
+  Status sus = 5; /*
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⡿⣛⠝⠋⠁⠄⠄⢀⠄⠄⠄⠁⠉⠉⠙⠙⠙⢻⣿⣿⣿⣿⣿⡛⠙⠋⠋⠉⠉⠄⠄⠄⠄⢀⠄⠄⠉⠒⢮⣙⢿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣯⠞⢀⣴⣾⣿⣿⣿⣿⣿⣿⣿⣿⢷⣷⣶⣶⣶⣾⣿⣿⣿⣿⣿⣿⣶⡶⡶⡶⡷⣿⢿⡿⣿⣿⣿⣿⣿⣷⣤⡈⢻⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⢛⠓⠗⠗⠟⠞⠟⠷⢷⣯⠛⣿⣿⣿⣿⣿⣿⣿⢋⣽⡿⠟⠟⡛⠛⠛⠛⠋⡛⠿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⢟⢴⣿⣿⠄⠄⠄⠃⢀⣷⣈⢿⣿⢄⣿⣿⣿⣿⣿⣿⣿⡰⣿⡿⣁⣿⡅⠄⠄⠘⢀⣿⣿⠦⣛⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣷⣦⣦⣦⣦⣦⣦⣦⣵⣥⣯⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣷⣶⣶⣶⣶⣶⣶⣶⣶⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⣻⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡟⣼⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⠏⣼⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⠟⣼⣿⣿⡟⣼⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡿⡿⠿⠛⣋⣡⣶⣿⣿⣿⣿⢡⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡆⣡⣡⣉⣌⣡⣉⣌⣡⣡⣡⣤⣤⣤⣴⣶⣶⣿⣿⣿⣿⣿⣿⣿⣿⡗⣼⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⡣⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+     ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿
+  */
 }
 
-message Config {
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+  STATUS_ALIVE = 1;
+  STATUS_SUS = 2;
+  STATUS_FAILED = 3;
+}
+
+message GossipResponse {
+  google.protobuf.Empty nothing = 1;
+}
+
+message ControlRequest {
   bool suspicion_enabled = 1;
   float drop_rate = 2;
+}
+
+message ControlResponse {
+  bool ack = 1;
 }
