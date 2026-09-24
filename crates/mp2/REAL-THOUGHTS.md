@@ -1,4 +1,5 @@
 # State-ish (imprecise terminology)
+`t_gossip`
 `t_fail`
 
 `t_cleanup`: gossip only
@@ -7,6 +8,7 @@
 
 `current_list`: membership list, rename this variable, HashMap
 - how to prevent race conditions on this?  adhi dinkDonk
+    - doesn't matter. order of operations is irrelevant so as long as there aren't data races (not possible in safe rust), we're fine
 
 # LOGGING
 - Each time a change is made to the local membership list (leave, join, failure) (Node x has left/failed OR Node x has joined)
@@ -85,6 +87,7 @@ Send same as above
 # Introducer specific node behavior
 ## Join
 Is this not regular gossip, except that when a node first joins, it gossips to one specific person?  And the rest is completely normal behavior?  Like the introducer node doesn't even really need any special behavior?
+    - i think this is very trivial. on join, u gossip a membership with just urself to the introducer. and then slowly things will happen as that propagates and someone gossips a list to you
 
 1. Node contacts fixed introducer with join request
     1. Is this some special thing?  Or will it gossip a membership list of just itself?
@@ -114,3 +117,8 @@ the crash stuff or whatever
     - mark status: dead entry that should not be gossiped
 - in gossip+S: how do nodes come back alive after failing?  do they?
 - how do you cancel a timer (do you need to?)
+
+## Membership list operations
+Merge in new list
+    - iterate through each value in new one, if old list has the IP/port pair and has a bigger incarnation/hearbeat/timestamp, ignore it.
+    - each entry has a 

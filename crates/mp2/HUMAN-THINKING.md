@@ -39,8 +39,7 @@ implement code to drop x% of imcoming application level messages *at the receive
 
 # commands
 - list_mem
-- list_self
-- join
+- list_self join
 - leave
 - display_suspects (of P_i)
 - switch ({suspect, nosuspect}); seamlesssly
