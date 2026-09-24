@@ -1,76 +1,76 @@
-use anyhow::anyhow;
-use std::{fmt::Display, net::IpAddr};
-use tonic::{Request, Response, Status};
+use std::{collections::HashMap, net::IpAddr, time::SystemTime};
+use tokio::sync::oneshot;
 
-
-pub(crate) mod health {
+pub mod health {
   tonic::include_proto!("health.v1");
 }
 
-use health::membership_service_server::{MembershipService};
-use health::membership_service_client::MembershipServiceClient;
-use health::{Config, NodeId};
-pub(crate) struct NodeID {
-  ip: IpAddr,
-  version: u32,
-  port: u16,
+#[derive(PartialEq, Eq, Hash, Clone)]
+pub struct Member {
+  pub ip: IpAddr,
+  pub port: u16,
 }
 
-impl Display for NodeID {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    write!(
-      f,
-      "IP: {}, Port: {}, Version: {}",
-      self.ip, self.port, self.version,
-    )
+#[derive(PartialEq, Eq, Hash, Clone)]
+pub struct Health {
+  pub timestamp: SystemTime,
+  pub sus: Status,
+}
+
+#[derive(PartialEq, Eq, Hash, Clone)]
+pub enum Status {
+  Alive,
+  Suspicious,
+  Failed,
+}
+
+/// bespoke data structure nonsense
+pub struct MembershipList {
+  map: HashMap<Member, usize>,
+  arr: Vec<(Member, Health)>,
+}
+
+pub enum MembershipListCommand {
+  Merge(health::GossipRequest),
+  MarkSuspicious,
+  Get(Member, oneshot::Sender<Health>),
+  Delete(Member),
+}
+
+impl MembershipList {
+  pub fn update(&mut self, idx: usize, member: Member, health: Health) {
+    if health.timestamp > self.arr[idx].1.timestamp {
+      self.arr[idx] = (member, health);
+    }
   }
-}
 
-impl TryFrom<health::NodeId> for NodeID {
-  type Error = anyhow::Error;
-  fn try_from(n: health::NodeId) -> Result<Self, Self::Error> {
-    let ip = match n.addr.ok_or(anyhow!("not an ip address"))? {
-      health::node_id::Addr::V4(num) => IpAddr::V4(num.into()),
-      health::node_id::Addr::V6(items) => {
-        let nums: [u8; 16] = items
-          .try_into()
-          .map_err(|_| anyhow!("wrong number of bytes in v6 byte array"))?;
-        IpAddr::V6(nums.into())
+  pub fn insert(&mut self, member: Member, health: Health) {
+    self.map.insert(member.clone(), self.arr.len());
+    self.arr.push((member, health));
+  }
+
+  pub fn delete(&mut self, member: Member) {
+    let idx = match self.map.get(&member) {
+      Some(num) => *num,
+      None => {
+        return;
       }
     };
-    Ok(NodeID {
-      ip: ip,
-      version: n.version,
-      port: n.port.try_into().map_err(|_| anyhow!("port num too big"))?,
-    })
+    if let Some(entry) = self.map.get_mut(&(self.arr[self.arr.len() - 1].0)) {
+      *entry = idx;
+    }
+    self.arr.swap_remove(idx);
+    self.map.remove(&member);
   }
 }
 
-#[derive(Debug)]
-pub(crate) struct MyNode {
-
-}
-
-// listens for gossip and control messages and acts accordingly
-#[tonic::async_trait]
-impl MembershipService for MyNode {
-  async fn gossip(
-    &self, 
-    request: Request<NodeId>,
-  ) -> Result<Response<()>, Status> {
-    // possibility drop! 
-
-    let info = request.into_inner();
-
-
-    Ok(Response::new(()))
-  }
-
-  async fn control(
-    &self, 
-    request: Request<Config>,
-  ) -> Result<Response<()>, Status> {
-
-    Ok(Response::new(()))
+impl From<health::Status> for Status {
+  fn from(value: health::Status) -> Self {
+    match value {
+      health::Status::Unspecified => panic!("if we send this intentionally just nuke everything"),
+      health::Status::Alive => Self::Alive,
+      health::Status::Sus => Self::Suspicious,
+      health::Status::Failed => Self::Failed,
+    }
   }
 }
