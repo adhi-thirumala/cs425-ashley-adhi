@@ -1,5 +1,7 @@
 use std::{collections::HashMap, net::IpAddr, time::SystemTime};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
+
+use crate::gossip::check_fail;
 
 pub mod health {
   tonic::include_proto!("health.v1");
@@ -33,11 +35,43 @@ pub struct MembershipList {
 pub enum MembershipListCommand {
   Merge(health::GossipRequest),
   MarkSuspicious,
-  Get(Member, oneshot::Sender<Health>),
+  Get(Member, oneshot::Sender<Option<Health>>),
   Delete(Member),
 }
 
 impl MembershipList {
+  pub fn new() -> Self {
+    Self {
+      map: HashMap::new(),
+      arr: Vec::new(),
+    }
+  }
+
+  pub fn merge_entry(
+    &mut self,
+    member: Member,
+    health: Health,
+    sender: mpsc::Sender<MembershipListCommand>,
+  ) {
+    match self.map.get(&member) {
+      Some(idx) => {
+        self.update(*idx, member, health);
+      }
+      None => {
+        self.insert(member.clone(), health.clone());
+        tokio::spawn(async move { check_fail(member, health, sender) });
+      }
+    }
+  }
+
+  /// returns a clone
+  pub fn get(&mut self, member: Member) -> Option<Health> {
+    return match self.map.get(&member) {
+      Some(val) => Some(self.arr[*val].1.clone()),
+      None => None,
+    };
+  }
+
   pub fn update(&mut self, idx: usize, member: Member, health: Health) {
     if health.timestamp > self.arr[idx].1.timestamp {
       self.arr[idx] = (member, health);
@@ -61,6 +95,12 @@ impl MembershipList {
     }
     self.arr.swap_remove(idx);
     self.map.remove(&member);
+  }
+}
+
+impl Default for MembershipList {
+  fn default() -> Self {
+    Self::new()
   }
 }
 

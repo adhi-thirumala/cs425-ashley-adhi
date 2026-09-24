@@ -1,3 +1,4 @@
+use crate::gossip::check_fail;
 // background gossip process
 // some bullshit
 use crate::types::health::node::Addr;
@@ -46,17 +47,26 @@ pub fn gossip(membership_list: &Vec<NodeID>) {
 */
 
 impl MembershipList {
-  pub async fn new(receiver: mpsc::Receiver<MembershipListCommand>) {
+  pub async fn start(
+    &mut self,
+    mut receiver: mpsc::Receiver<MembershipListCommand>,
+    sender: mpsc::Sender<MembershipListCommand>,
+  ) -> Result<()> {
     loop {
       let Some(command) = receiver.recv().await else {
         continue;
       };
       match command {
-        MembershipListCommand::Merge(gossip_request) => todo!(),
+        MembershipListCommand::Merge(new_list) => self.merge(new_list, &sender)?,
         MembershipListCommand::MarkSuspicious => todo!(),
-        MembershipListCommand::Get(member, sender) => todo!(),
-        MembershipListCommand::Delete(member) => todo!(),
-      }
+        MembershipListCommand::Get(member, sender) => match self.get(member) {
+          Some(health) => {
+            sender.send(Some(health));
+          }
+          None => (),
+        },
+        MembershipListCommand::Delete(member) => self.delete(member),
+      };
     }
   }
 
@@ -81,16 +91,7 @@ impl MembershipList {
         timestamp: node.time.ok_or(|_| anyhow!("didnt send timestamp"))?,
         sus: health::Status::try_from(node.sus)?.into(),
       };
-      match self.map.get(&member) {
-        Some(idx) => {
-          self.update(*idx, member, health);
-        }
-        None => {
-          self.insert(member, health);
-          let sender = sender.clone();
-          tokio::spawn(async move {});
-        }
-      }
+      self.merge_entry(member, health, sender.clone());
     }
     Ok(())
   }

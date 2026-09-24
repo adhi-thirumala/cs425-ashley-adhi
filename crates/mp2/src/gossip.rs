@@ -10,9 +10,11 @@ pub async fn check_fail(member: Member, mut health: Health, tx: Sender<Membershi
   interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
   loop {
     interval.tick().await;
-    let (trans, recv) = oneshot::channel::<Health>();
+    let (trans, recv) = oneshot::channel::<Option<Health>>();
     tx.send(MembershipListCommand::Get(member.clone(), trans));
-    let new_health = recv.await.expect("send failure");
+    let Some(new_health) = recv.await.expect("send failure") else {
+      return;
+    };
     if new_health.timestamp == health.timestamp {
       sleep(time::CLEANUP);
       if new_health.timestamp == health.timestamp {
