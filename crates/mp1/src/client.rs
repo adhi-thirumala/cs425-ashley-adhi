@@ -57,7 +57,7 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
     }
   }
   println!("Summary:");
-  summaries.sort_unstable_by(|a, b| a.machine_number.cmp(&b.machine_number));
+  summaries.sort_unstable_by_key(|k| k.machine_number);
   summaries.iter().for_each(
     |Summary {
        machine_number,
