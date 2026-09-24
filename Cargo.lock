@@ -339,6 +339,7 @@ dependencies = [
  "dshared",
  "hickory-resolver",
  "prost",
+ "prost-types",
  "serde",
  "shlex",
  "tokio",
