@@ -1,51 +1,9 @@
 use crate::gossip::check_fail;
-// background gossip process
-// some bullshit
 use crate::types::health::node::Addr;
 use crate::types::{Health, Member, MembershipList, MembershipListCommand, health};
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use std::net::IpAddr;
-use std::time::SystemTime;
 use tokio::sync::mpsc;
-
-// hello!!!!! how to handle global variables?  i.e., storing, accessing, and updating the membership list
-
-// something something scalability
-// in rust we trust
-/*
-pub async fn detect_membership(port: u16) -> Result<()> {
-  // let membership_list = vec![];
-
-  // arg parsing
-
-  // spawn background task to gossip (client)
-
-  // spawn command line
-
-  // run grpc server (spawn?)
-
-  // tokio select so when one goes down they all go down
-
-  let node_service = MyNode {};
-
-  Server::builder()
-    .add_service(MembershipServiceServer::new(node_service))
-    .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), port)))
-    .await
-    .map_err(|e| anyhow!(e.to_string()))
-}
-
-// parameters are just shoddy for now
-pub fn gossip(membership_list: &Vec<NodeID>) {
-  for entry in membership_list {
-    // i mean send it
-
-    // i think only send ip, port, heartbeat to stay in line with gossip
-
-    // i think suspicion piggybacks to send ip, port, heartbeat, is/is not suspicious
-  }
-}
-*/
 
 impl MembershipList {
   pub async fn start(
@@ -68,7 +26,7 @@ impl MembershipList {
           None => (),
         },
         MembershipListCommand::Delete(member) => self.delete(member),
-        MembershipListCommand::MarkDead(member) => ,
+        MembershipListCommand::MarkDead(member) => self.mark_dead(member),
     };
     }
   }
@@ -89,10 +47,13 @@ impl MembershipList {
         }
       };
       let port: u16 = node.port.try_into().map_err(|_| anyhow!("too big port"))?;
-      let member = Member { ip, port };
+      let timestamp = match node.time {
+        Some(t) => t.try_into().map_err(|_| anyhow!("poop"))?,
+        None => bail!("wtf"),
+      };
+      let member = Member { ip, port, timestamp };
       let health = Health {
-        timestamp: SystemTime::try_from(node.time.ok_or_else(|| anyhow!("didnt send timestamp"))?)
-          .map_err(|_| anyhow!("failed to make real timestamp"))?,
+        counter: node.counter,
         sus: health::Status::try_from(node.sus)?.into(),
       };
       self.merge_entry(member, health, sender.clone());
