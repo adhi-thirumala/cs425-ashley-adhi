@@ -2,7 +2,7 @@ use prost_types::Timestamp;
 use std::{collections::HashMap, net::IpAddr, time::SystemTime};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::gossip::check_fail;
+use crate::{gossip::check_fail, types};
 
 pub mod health {
   tonic::include_proto!("health.v1");
