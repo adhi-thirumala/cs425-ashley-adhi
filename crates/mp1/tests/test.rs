@@ -1,6 +1,8 @@
 mod common;
 
-use crate::common::utils::{check_client_output, execute_query, extract_counts, get_client_logs, parse_known_toml};
+use crate::common::utils::{
+  check_client_output, execute_query, extract_counts, get_client_logs, parse_known_toml,
+};
 
 #[test]
 fn extra_rare_query() {
