@@ -125,7 +125,7 @@ async fn gossip(
       })
       .collect::<Vec<_>>();
 
-    let _resps = join_all(resp_futures).await;  // idgaf what happesn to these
+    let _resps = join_all(resp_futures).await; // idgaf what happesn to these
   }
 }
 
@@ -133,6 +133,12 @@ fn main() {
   println!("Hello, world!");
 
   // tokio select so when one goes down they all go down
+  // tokio select between
+  // starting grpc server
+  // starting gossip task
+  // starting membership list thread
+  // i think this is it?
+  //    - adhi
 
   // Ok(())
 }

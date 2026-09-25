@@ -130,15 +130,19 @@ impl MembershipList {
   }
 
   pub fn get_targets(&self, rng: &mut ThreadRng) -> Vec<&Member> {
-    sample(rng, self
-      .arr
-      .iter()
-      .filter(|entry| entry.1.sus == Status::Alive)
-      .count(), time::FANOUT)
-      .into_vec()
-      .into_iter()
-      .map(|index| &self.arr[index].0)
-      .collect::<Vec<_>>()
+    sample(
+      rng,
+      self
+        .arr
+        .iter()
+        .filter(|entry| entry.1.sus == Status::Alive)
+        .count(),
+      time::FANOUT,
+    )
+    .into_vec()
+    .into_iter()
+    .map(|index| &self.arr[index].0)
+    .collect::<Vec<_>>()
   }
 }
 
