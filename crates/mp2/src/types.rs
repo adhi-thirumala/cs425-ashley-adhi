@@ -142,6 +142,16 @@ impl From<health::Status> for Status {
   }
 }
 
+impl From<Status> for health::Status {
+  fn from(value: Status) -> Self {
+    match value {
+      Status::Alive => health::Status::Alive,
+      Status::Suspicious => health::Status::Sus,
+      Status::Failed => health::Status::Failed,
+    }
+  }
+}
+
 impl From<IpAddr> for health::node::Addr {
   fn from(value: IpAddr) -> Self {
     match value {
