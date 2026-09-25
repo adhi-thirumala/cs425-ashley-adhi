@@ -1,8 +1,9 @@
 use prost_types::Timestamp;
+use rand::{rngs::ThreadRng, seq::index::sample};
 use std::{collections::HashMap, net::IpAddr, time::SystemTime};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::{gossip::check_fail, types};
+use crate::{gossip::check_fail, time, types};
 
 pub mod health {
   tonic::include_proto!("health.v1");
@@ -123,6 +124,18 @@ impl MembershipList {
     });
 
     health::GossipRequest { nodes }
+  }
+
+  pub fn get_targets(&self, rng: &mut ThreadRng) -> Vec<&Member> {
+    sample(rng, self
+      .arr
+      .iter()
+      .filter(|entry| entry.1.sus == Status::Alive)
+      .count(), time::FANOUT)
+      .into_vec()
+      .into_iter()
+      .map(|index| &self.arr[index].0)
+      .collect::<Vec<_>>()
   }
 }
 
