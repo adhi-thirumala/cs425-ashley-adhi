@@ -22,9 +22,9 @@ pub async fn check_fail(
     let new_health = recv
       .await?
       .ok_or_else(|| anyhow!("looked up thing that got deleted"))?;
-    if new_health.timestamp == health.timestamp {
+    if new_health.counter == health.counter {
       sleep(time::CLEANUP).await;
-      if new_health.timestamp == health.timestamp {
+      if new_health.counter == health.counter {
         tx.send(MembershipListCommand::Delete(member)).await?;
         return Ok(());
       }
