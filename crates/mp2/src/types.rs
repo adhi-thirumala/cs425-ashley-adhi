@@ -74,6 +74,7 @@ impl MembershipList {
     };
   }
 
+  // should restart t_fail
   pub fn update(&mut self, idx: usize, member: Member, health: Health) {
     if health.counter > self.arr[idx].1.counter {
       self.arr[idx] = (member, health);

@@ -48,8 +48,8 @@ impl MembershipList {
       };
       let port: u16 = node.port.try_into().map_err(|_| anyhow!("too big port"))?;
       let timestamp = match node.time {
-        Some(t) => t.try_into().map_err(|_| anyhow!("poop"))?,
-        None => bail!("wtf"),
+        Some(t) => t.try_into().map_err(|_| anyhow!("could not convert node timestamp"))?,
+        None => bail!("node is missing timestamp"),
       };
       let member = Member { ip, port, timestamp };
       let health = Health {
