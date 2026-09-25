@@ -142,12 +142,24 @@ impl From<health::Status> for Status {
   }
 }
 
-impl From<Status> for health::Status {
-  fn from(value: Status) -> Self {
+impl From<IpAddr> for health::node::Addr {
+  fn from(value: IpAddr) -> Self {
     match value {
-      Status::Alive => health::Status::Alive,
-      Status::Suspicious => health::Status::Sus,
-      Status::Failed => health::Status::Failed,
+      IpAddr::V4(ipv4_addr) => types::health::node::Addr::V4(ipv4_addr.to_bits()),
+      IpAddr::V6(ipv6_addr) => types::health::node::Addr::V6(ipv6_addr.octets().to_vec()),
+    }
+  }
+}
+
+impl TryFrom<health::node::Addr> for IpAddr {
+  type Error = &'static str;
+  fn try_from(value: health::node::Addr) -> Result<Self, Self::Error> {
+    match value {
+      health::node::Addr::V4(num) => Ok(IpAddr::V4(num.into())),
+      health::node::Addr::V6(items) => {
+        let nums: [u8; 16] = items.try_into().map_err(|_| "malformed v6 array")?;
+        Ok(IpAddr::V6(nums.into()))
+      }
     }
   }
 }
