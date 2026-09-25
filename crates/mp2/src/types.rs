@@ -1,7 +1,7 @@
 use std::{collections::HashMap, net::IpAddr, time::SystemTime};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::gossip::check_fail;
+use crate::{gossip::check_fail, types};
 
 pub mod health {
   tonic::include_proto!("health.v1");
@@ -111,6 +111,35 @@ impl From<health::Status> for Status {
       health::Status::Alive => Self::Alive,
       health::Status::Sus => Self::Suspicious,
       health::Status::Failed => Self::Failed,
+    }
+  }
+}
+
+// i32        := sfixed32 | fixed32 | float;
+//                 encoded as 4-byte little-endian (float is IEEE 754
+//                 single-precision); memcpy of the equivalent C types (u?int32_t,
+//                 float)
+
+impl From<IpAddr> for health::node::Addr {
+  fn from(value: IpAddr) -> Self {
+    match value {
+      // convert big endian Ipv4Addr into big endian health::node::Addr.  protobuf will convert this into little endian
+      IpAddr::V4(ipv4_addr) => types::health::node::Addr::V4(u32::from_be_bytes(ipv4_addr.octets())),
+      IpAddr::V6(ipv6_addr) => types::health::node::Addr::V6(ipv6_addr.octets().to_vec()),
+    }
+  }
+}
+
+impl TryFrom<health::node::Addr> for IpAddr {
+  type Error = &'static str;
+  fn try_from(value: health::node::Addr) -> Result<Self, Self::Error> {
+    match value {
+      // convert big endian health::node:Addr into big endian Ipv4Addr.  protobuf will convert it into big endian for us
+      health::node::Addr::V4(num) => Ok(IpAddr::V4(num.into())),
+      health::node::Addr::V6(items) => {
+        let nums: [u8; 16] = items.try_into().map_err(|_| "malformed v6 array")?;
+        Ok(IpAddr::V6(nums.into()))
+      }
     }
   }
 }
