@@ -1,3 +1,4 @@
+use prost_types::Timestamp;
 use std::{collections::HashMap, net::IpAddr, time::SystemTime};
 use tokio::sync::{mpsc, oneshot};
 
@@ -11,12 +12,13 @@ pub mod health {
 pub struct Member {
   pub ip: IpAddr,
   pub port: u16,
+  pub timestamp: SystemTime,
 }
 
 #[derive(PartialEq, Eq, Hash, Clone)]
 pub struct Health {
-  pub timestamp: SystemTime,
   pub sus: Status,
+  pub counter: u64,
 }
 
 #[derive(PartialEq, Eq, Hash, Clone)]
@@ -34,8 +36,8 @@ pub struct MembershipList {
 
 pub enum MembershipListCommand {
   Merge(health::GossipRequest),
-  MarkSuspicious,
   Get(Member, oneshot::Sender<Option<Health>>),
+  MarkDead(Member),
   Delete(Member),
 }
 
@@ -73,7 +75,7 @@ impl MembershipList {
   }
 
   pub fn update(&mut self, idx: usize, member: Member, health: Health) {
-    if health.timestamp > self.arr[idx].1.timestamp {
+    if health.counter > self.arr[idx].1.timestamp {
       self.arr[idx] = (member, health);
     }
   }
@@ -96,6 +98,31 @@ impl MembershipList {
     self.arr.swap_remove(idx);
     self.map.remove(&member);
   }
+
+  pub fn mark_dead(&mut self, member: Member) {
+    let Some(idx) = self.map.get(&member) else {
+      return;
+    };
+    let Some(val) = self.arr.get_mut(*idx) else {
+      return;
+    };
+    val.1.sus = Status::Failed;
+  }
+
+  pub fn alive_list(&self) -> health::GossipRequest {
+    let mut nodes: Vec<health::Node> = Vec::new();
+    self.arr.iter().for_each(|val| {
+      nodes.push(health::Node {
+        time: Some(Timestamp::from(val.0.timestamp)),
+        port: val.0.port.into(),
+        sus: health::Status::from(val.1.sus).into(),
+        counter: val.1.counter,
+        addr: ,
+      });
+    });
+
+    health::GossipRequest { nodes }
+  }
 }
 
 impl Default for MembershipList {
@@ -111,6 +138,16 @@ impl From<health::Status> for Status {
       health::Status::Alive => Self::Alive,
       health::Status::Sus => Self::Suspicious,
       health::Status::Failed => Self::Failed,
+    }
+  }
+}
+
+impl From<Status> for health::Status {
+  fn from(value: Status) -> Self {
+    match value {
+      Status::Alive => health::Status::Alive,
+      Status::Suspicious => health::Status::Sus,
+      Status::Failed => health::Status::Failed,
     }
   }
 }

@@ -59,7 +59,6 @@ impl MembershipList {
       };
       match command {
         MembershipListCommand::Merge(new_list) => self.merge(new_list, &sender)?,
-        MembershipListCommand::MarkSuspicious => todo!(),
         MembershipListCommand::Get(member, sender) => match self.get(member) {
           Some(health) => {
             sender
@@ -69,7 +68,8 @@ impl MembershipList {
           None => (),
         },
         MembershipListCommand::Delete(member) => self.delete(member),
-      };
+        MembershipListCommand::MarkDead(member) => ,
+    };
     }
   }
 
