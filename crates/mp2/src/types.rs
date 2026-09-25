@@ -75,7 +75,7 @@ impl MembershipList {
   }
 
   pub fn update(&mut self, idx: usize, member: Member, health: Health) {
-    if health.counter > self.arr[idx].1.timestamp {
+    if health.counter > self.arr[idx].1.counter {
       self.arr[idx] = (member, health);
     }
   }
@@ -115,9 +115,9 @@ impl MembershipList {
       nodes.push(health::Node {
         time: Some(Timestamp::from(val.0.timestamp)),
         port: val.0.port.into(),
-        sus: health::Status::from(val.1.sus).into(),
+        sus: health::Status::from(val.1.sus.clone()).into(),
         counter: val.1.counter,
-        addr: ,
+        addr: Some(val.0.ip.into()),
       });
     });
 
