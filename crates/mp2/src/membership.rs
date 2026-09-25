@@ -1,9 +1,8 @@
 use crate::gossip::check_fail;
-use crate::types::health::node::Addr;
 use crate::types::{Health, Member, MembershipList, MembershipListCommand, health};
+use anyhow::Context;
 use anyhow::{Result, anyhow, bail};
-use std::net::IpAddr;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self};
 
 impl MembershipList {
   pub async fn start(
@@ -25,9 +24,19 @@ impl MembershipList {
           }
           None => (),
         },
-        MembershipListCommand::Delete(member) => self.delete(member),
-        MembershipListCommand::MarkDead(member) => self.mark_dead(member),
-    };
+        MembershipListCommand::MarkDead { member, health } => {
+          self.mark_dead(member, health);
+        }
+        MembershipListCommand::Delete {
+          member,
+          health,
+          success,
+        } => {
+          success
+            .send(self.delete(member, health))
+            .map_err(|_| anyhow!("send failed"))?;
+        }
+      };
     }
   }
 
@@ -36,28 +45,43 @@ impl MembershipList {
     incoming: health::GossipRequest,
     sender: &mpsc::Sender<MembershipListCommand>,
   ) -> Result<()> {
-    for node in incoming.nodes {
-      let ip = match node.addr.ok_or_else(|| anyhow!("not v4 or v6"))? {
-        Addr::V4(num) => IpAddr::V4(num.into()),
-        Addr::V6(items) => {
-          let nums: [u8; 16] = items
-            .try_into()
-            .map_err(|_| anyhow!("malformed v6 array"))?;
-          IpAddr::V6(nums.into())
-        }
-      };
+    incoming.nodes.into_iter().try_for_each(|node| {
+      let sus = node.sus();
+      let addr = node.addr;
+      let ip = addr
+        .context("not v4 or v6")?
+        .try_into()
+        .map_err(|_| anyhow!("failed to convert into ip"))?;
+
       let port: u16 = node.port.try_into().map_err(|_| anyhow!("too big port"))?;
       let timestamp = match node.time {
-        Some(t) => t.try_into().map_err(|_| anyhow!("could not convert node timestamp"))?,
+        Some(t) => t
+          .try_into()
+          .map_err(|_| anyhow!("could not convert node timestamp"))?,
         None => bail!("node is missing timestamp"),
       };
-      let member = Member { ip, port, timestamp };
-      let health = Health {
-        counter: node.counter,
-        sus: health::Status::try_from(node.sus)?.into(),
+      let member = Member {
+        ip,
+        port,
+        timestamp,
       };
-      self.merge_entry(member, health, sender.clone());
-    }
+      match self.map.get(&member) {
+        Some(idx) => {
+          self.update(*idx, sus.into(), node.counter)?;
+        }
+        None => {
+          let (tx, rx) = mpsc::channel(32);
+          let health = Health {
+            sus: sus.into(),
+            counter: node.counter,
+          };
+          self.insert(member.clone(), health.clone(), tx.clone());
+          let sender = sender.clone();
+          tokio::spawn(async move { check_fail(member, health, sender, rx).await });
+        }
+      }
+      Ok(())
+    })?;
     Ok(())
   }
 }
