@@ -48,6 +48,8 @@ pub enum MembershipListCommand {
     health: Health,
     success: oneshot::Sender<bool>,
   },
+  Targets(oneshot::Sender<Vec<Member>>),
+  AliveList(oneshot::Sender<health::GossipRequest>),
 }
 
 impl MembershipList {
@@ -79,7 +81,7 @@ impl MembershipList {
     return Ok(());
   }
 
-  pub fn insert(&mut self, member: Member, health: Health, sender: Sender<(Health)>) {
+  pub fn insert(&mut self, member: Member, health: Health, sender: Sender<Health>) {
     self.map.insert(member.clone(), self.arr.len());
     self.arr.push((member, health, sender));
   }
@@ -129,7 +131,7 @@ impl MembershipList {
     health::GossipRequest { nodes }
   }
 
-  pub fn get_targets(&self, rng: &mut ThreadRng) -> Vec<&Member> {
+  pub fn get_targets(&self, rng: &mut ThreadRng) -> Vec<Member> {
     sample(
       rng,
       self
@@ -138,10 +140,9 @@ impl MembershipList {
         .filter(|entry| entry.1.sus == Status::Alive)
         .count(),
       time::FANOUT,
-    )
-    .into_vec()
+    ) //don't need to make into a vec, just keep chaining since we can make it an iter for free
     .into_iter()
-    .map(|index| &self.arr[index].0)
+    .map(|index| self.arr[index].0.clone())
     .collect::<Vec<_>>()
   }
 }
