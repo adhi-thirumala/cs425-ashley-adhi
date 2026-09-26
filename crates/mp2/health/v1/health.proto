@@ -58,8 +58,10 @@ message GossipResponse {
 }
 
 message ControlRequest {
-  bool suspicion_enabled = 1;
-  float drop_rate = 2;
+  oneof opt {
+    bool suspicion_enabled = 1;
+    float drop_rate = 2;
+  }
 }
 
 message ControlResponse {

@@ -10,6 +10,7 @@ use tokio::sync::mpsc::Sender;
 use tonic::transport::Endpoint;
 use tonic::{Request, Response, Status}; // Requires the `futures` crate
 
+use crate::types::health::control_request::Opt;
 use crate::types::health::{
   ControlRequest, ControlResponse, GossipRequest, GossipResponse,
   membership_service_client::MembershipServiceClient, membership_service_server::MembershipService,
@@ -56,9 +57,11 @@ impl MembershipService for MembershipServer {
     request: Request<ControlRequest>,
   ) -> Result<Response<ControlResponse>, Status> {
     let config = request.into_inner();
-
-    // self.drop_rate = config.drop_rate;
-    // self.suspicion_enabled = config.suspicion_enabled;
+    match config.opt {
+      Some(Opt::DropRate(rate)) => self.drop_rate.store(rate, Ordering::Relaxed),
+      Some(Opt::SuspicionEnabled(sus)) => self.suspicion_enabled.store(sus, Ordering::Relaxed),
+      None => (),
+    };
 
     Ok(Response::new(ControlResponse { ack: true }))
   }
