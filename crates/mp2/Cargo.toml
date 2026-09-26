@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = { workspace = true }
 append-only-vec = { workspace = true }
+atomic_float = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
 hickory-resolver = { workspace = true }
