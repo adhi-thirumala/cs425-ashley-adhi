@@ -1,6 +1,10 @@
+use std::error::Error;
+
 use crate::time::{CLEANUP, FAIL, GOSSIP};
+use crate::types::health::membership_service_client::MembershipServiceClient;
 use crate::types::{Health, Member, MembershipListCommand};
 use anyhow::{Context, Result};
+use futures::future::join_all;
 use rand::rngs::ThreadRng;
 use tokio::{
   select,
@@ -10,6 +14,7 @@ use tokio::{
   },
   time::sleep,
 };
+use tonic::transport::Endpoint;
 
 /// this architecture seemingly fell out of heaven. initially, this was just a loop that waited
 /// T_FAIL seconds, sent a request to the membership list thread, and then checked the return value
@@ -48,7 +53,7 @@ pub async fn check_fail(
               // 6. there is no check_fail task running for the node since it has joined.
               // 7. bad things happen
             let (success, rx) = oneshot::channel();
-            tx.send(MembershipListCommand::Delete { member: member.clone(), health: health.clone(), success }).await?;
+            tx.send(MembershipListCommand::Delete { member, health, success }).await?;
             if rx.await? {
                 return Ok(());
             }
@@ -68,59 +73,79 @@ async fn gossip(tx: Sender<MembershipListCommand>, rng: &mut ThreadRng) {
 
     // connect to b random targets
     let (chan, receive) = oneshot::channel();
-    tx.send(MembershipListCommand::Targets(chan));
+    if let Err(e) = tx.send(MembershipListCommand::Targets(chan)).await {
+      //log
+      continue;
+    }
 
-    let targets = receive
-      .await
-      .into_iter()
-      .map(|member| async move {
-        let uri = format!("http://{}:{}", member.ip, member.port);
+    match receive.await {
+      Ok(t) => {
+        let target_futures = t
+          .into_iter()
+          .map(|member| async move {
+            let uri = format!("http://{}:{}", member.ip, member.port);
 
-        let connections = match Endpoint::from_shared(uri.clone())
-          .expect("fcuk")
-          .connect()
-          .await
-        {
-          Ok(conn) => MembershipServiceClient::new(conn),
+            let connections = match Endpoint::from_shared(uri.clone())
+              .expect("fcuk")
+              .connect()
+              .await
+            {
+              Ok(conn) => MembershipServiceClient::new(conn),
+              Err(e) => {
+                let mut source = e.source();
+                while let Some(src) = source {
+                  tracing::error!("caused by {}", src);
+                  source = src.source();
+                }
+                // bail!(
+                //   "failed to make connection to {} with error {}",
+                //   uri, // who gaf
+                //   e.to_string()
+                // );
+                panic!("gfy")
+              }
+            };
+
+            connections
+          })
+          .collect::<Vec<_>>();
+
+        let targets = join_all(target_futures).await;
+        let (chan, receive) = oneshot::channel();
+        if let Err(e) = tx.send(MembershipListCommand::AliveList(chan)).await {
+          //log
+          continue;
+        }
+        let gossip_request = match receive.await {
+          Ok(list) => list,
           Err(e) => {
-            let mut source = e.source();
-            while let Some(src) = source {
-              tracing::error!("caused by {}", src);
-              source = src.source();
-            }
-            // bail!(
-            //   "failed to make connection to {} with error {}",
-            //   uri, // who gaf
-            //   e.to_string()
-            // );
-            panic!("gfy")
+            //log
+            continue;
           }
         };
 
-        connections
-      })
-      .collect::<Vec<_>>();
+        // gossip a message to them
+        let resp_futures = targets
+          .into_iter()
+          .map(|mut target| {
+            let gossip_request_clone = gossip_request.clone();
+            async move {
+              match target
+                .gossip(tonic::Request::new(gossip_request_clone))
+                .await
+              {
+                Ok(val) => val.into_inner(),
+                Err(_) => panic!("gfy"),
+              }
+            }
+          })
+          .collect::<Vec<_>>();
 
-    let targets = join_all(target_futures).await;
-    let gossip_request = membership_list.alive_list();
-
-    // gossip a message to them
-    let resp_futures = targets
-      .into_iter()
-      .map(|mut target| {
-        let gossip_request_clone = gossip_request.clone();
-        async move {
-          match target
-            .gossip(tonic::Request::new(gossip_request_clone))
-            .await
-          {
-            Ok(val) => val.into_inner(),
-            Err(_) => panic!("gfy"),
-          }
-        }
-      })
-      .collect::<Vec<_>>();
-
-    let _resps = join_all(resp_futures).await; // idgaf what happesn to these
+        let _resps = join_all(resp_futures).await; // idgaf what happesn to these
+      }
+      Err(_e) => {
+        //print that an error happened
+      }
+    };
   }
 }
