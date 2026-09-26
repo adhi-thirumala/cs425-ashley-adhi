@@ -39,7 +39,7 @@ impl MembershipService for MembershipServer {
 
     //relaxed because we really don't care since its a config and itll resolve itself anyways and we
     //aren't testing races in this anyways
-    if gamble >= self.drop_rate.load(Ordering::Relaxed) {
+    if gamble <= self.drop_rate.load(Ordering::Relaxed) {
       return Ok(Response::new(GossipResponse { nothing: Some(()) }));
     }
 
