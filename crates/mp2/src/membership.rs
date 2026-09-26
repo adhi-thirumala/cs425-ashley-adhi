@@ -10,6 +10,7 @@ impl MembershipList {
     mut receiver: mpsc::Receiver<MembershipListCommand>,
     sender: mpsc::Sender<MembershipListCommand>,
   ) -> Result<()> {
+    let mut rng = rand::rng();
     loop {
       let Some(command) = receiver.recv().await else {
         continue;
@@ -36,6 +37,12 @@ impl MembershipList {
             .send(self.delete(member, health))
             .map_err(|_| anyhow!("send failed"))?;
         }
+        MembershipListCommand::Targets(sender) => sender
+          .send(self.get_targets(&mut rng))
+          .map_err(|_| anyhow!("failed to send back to request caller"))?,
+        MembershipListCommand::AliveList(sender) => sender
+          .send(self.alive_list())
+          .map_err(|_| anyhow!("failed to send back to request caller"))?,
       };
     }
   }
