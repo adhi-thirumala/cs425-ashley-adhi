@@ -82,7 +82,7 @@ impl MembershipList {
             sus: sus.into(),
             counter: node.counter,
           };
-          self.insert(member.clone(), health.clone(), tx.clone());
+          self.insert(member, health, tx.clone());
           let sender = sender.clone();
           tokio::spawn(async move { check_fail(member, health, sender, rx).await });
         }

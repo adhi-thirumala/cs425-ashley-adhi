@@ -10,20 +10,20 @@ pub mod health {
   tonic::include_proto!("health.v1");
 }
 
-#[derive(PartialEq, Eq, Hash, Clone)]
+#[derive(PartialEq, Eq, Hash, Clone, Copy)]
 pub struct Member {
   pub ip: IpAddr,
   pub port: u16,
   pub timestamp: SystemTime,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct Health {
   pub sus: Status,
   pub counter: u64,
 }
 
-#[derive(PartialEq, Eq, Hash, Clone)]
+#[derive(PartialEq, Eq, Hash, Clone, Copy)]
 pub enum Status {
   Alive,
   Suspicious,
@@ -60,10 +60,9 @@ impl MembershipList {
     }
   }
 
-  /// returns a clone
   pub fn get(&mut self, member: Member) -> Option<Health> {
     return match self.map.get(&member) {
-      Some(val) => Some(self.arr[*val].1.clone()),
+      Some(val) => Some(self.arr[*val].1),
       None => None,
     };
   }
@@ -76,13 +75,13 @@ impl MembershipList {
       };
       val.1.sus = sus;
       val.1.counter = counter;
-      val.2.blocking_send(val.1.clone())?;
+      val.2.blocking_send(val.1)?;
     }
     return Ok(());
   }
 
   pub fn insert(&mut self, member: Member, health: Health, sender: Sender<Health>) {
-    self.map.insert(member.clone(), self.arr.len());
+    self.map.insert(member, self.arr.len());
     self.arr.push((member, health, sender));
   }
 
@@ -94,7 +93,7 @@ impl MembershipList {
       }
     };
     if let Some(entry) = self.map.get_mut(&(self.arr[self.arr.len() - 1].0)) {
-      *entry = idx.clone();
+      *entry = idx;
     }
     if health.counter >= self.arr[idx].1.counter {
       self.arr.swap_remove(idx);
@@ -122,7 +121,7 @@ impl MembershipList {
       nodes.push(health::Node {
         time: Some(Timestamp::from(val.0.timestamp)),
         port: val.0.port.into(),
-        sus: health::Status::from(val.1.sus.clone()).into(),
+        sus: health::Status::from(val.1.sus).into(),
         counter: val.1.counter,
         addr: Some(val.0.ip.into()),
       });
@@ -142,7 +141,7 @@ impl MembershipList {
       time::FANOUT,
     ) //don't need to make into a vec, just keep chaining since we can make it an iter for free
     .into_iter()
-    .map(|index| self.arr[index].0.clone())
+    .map(|index| self.arr[index].0)
     .collect::<Vec<_>>()
   }
 }
