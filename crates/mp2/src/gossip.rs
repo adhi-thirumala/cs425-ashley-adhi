@@ -1,6 +1,7 @@
-use crate::time::{CLEANUP, FAIL};
+use crate::time::{CLEANUP, FAIL, GOSSIP};
 use crate::types::{Health, Member, MembershipListCommand};
 use anyhow::{Context, Result};
+use rand::rngs::ThreadRng;
 use tokio::{
   select,
   sync::{
@@ -14,13 +15,10 @@ use tokio::{
 /// T_FAIL seconds, sent a request to the membership list thread, and then checked the return value
 /// against the previous health value that we had. as i kept refactoring to make things
 /// cancellable, i realized that we are just asking for updates with timeouts. thus, we can race the
-/// update receving against
-/// initially, i wanted to have the channel send nothing, but then
+/// update receving against initially, i wanted to have the channel send nothing, but then
 /// i realized that we have the race condition of our thread marking one dead, and the incoming
-/// gossip request marking one as alive. to solve this, we update as dead with the old incarnation/heartbeat, and
 /// it loses against a heartbeat that's newer. this makes this list operation commutative again.
-/// but this still only requires one message back to the
-/// membership list, and this is in the worst case as well.
+/// but this still only requires one message back to the membership list, and this is in the worst case as well.
 pub async fn check_fail(
   member: Member,
   mut health: Health,
@@ -58,5 +56,71 @@ pub async fn check_fail(
         }
       }
     }
+  }
+}
+
+async fn gossip(tx: Sender<MembershipListCommand>, rng: &mut ThreadRng) {
+  let mut interval = tokio::time::interval(GOSSIP);
+  interval.tick().await; // "The first tick completes immediately"
+  interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+  loop {
+    interval.tick().await;
+
+    // connect to b random targets
+    let (chan, receive) = oneshot::channel();
+    tx.send(MembershipListCommand::Targets(chan));
+
+    let targets = receive
+      .await
+      .into_iter()
+      .map(|member| async move {
+        let uri = format!("http://{}:{}", member.ip, member.port);
+
+        let connections = match Endpoint::from_shared(uri.clone())
+          .expect("fcuk")
+          .connect()
+          .await
+        {
+          Ok(conn) => MembershipServiceClient::new(conn),
+          Err(e) => {
+            let mut source = e.source();
+            while let Some(src) = source {
+              tracing::error!("caused by {}", src);
+              source = src.source();
+            }
+            // bail!(
+            //   "failed to make connection to {} with error {}",
+            //   uri, // who gaf
+            //   e.to_string()
+            // );
+            panic!("gfy")
+          }
+        };
+
+        connections
+      })
+      .collect::<Vec<_>>();
+
+    let targets = join_all(target_futures).await;
+    let gossip_request = membership_list.alive_list();
+
+    // gossip a message to them
+    let resp_futures = targets
+      .into_iter()
+      .map(|mut target| {
+        let gossip_request_clone = gossip_request.clone();
+        async move {
+          match target
+            .gossip(tonic::Request::new(gossip_request_clone))
+            .await
+          {
+            Ok(val) => val.into_inner(),
+            Err(_) => panic!("gfy"),
+          }
+        }
+      })
+      .collect::<Vec<_>>();
+
+    let _resps = join_all(resp_futures).await; // idgaf what happesn to these
   }
 }
