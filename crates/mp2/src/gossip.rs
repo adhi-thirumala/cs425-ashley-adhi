@@ -19,13 +19,18 @@ use tonic::transport::Endpoint;
 
 macro_rules! send {
   ($tx: expr, $command: ident) => {{
-    let (chan, receive) = oneshot::channel();
-    if let Err(e) = $tx.send(MembershipListCommand::$command(chan)).await {
+    let (sender, receive) = oneshot::channel();
+    if let Err(e) = $tx.send(MembershipListCommand::$command(sender)).await {
       // log
       continue;
     }
-
-    receive
+    match receive.await {
+      Ok(val) => val,
+      Err(e) => {
+        //log
+        continue;
+      }
+    }
   }};
 }
 
@@ -70,13 +75,13 @@ pub async fn check_fail(
   loop {
     select! {
     new_health = health_update.recv() => {
-      health = new_health.context("closed channel")?;
+      health = new_health.context("closed membership list channel")?;
     }
     _ = sleep(FAIL) => {
       tx.send(MembershipListCommand::MarkDead { member: member.clone(), health: health.clone() }).await?;
         select! {
           new_health = health_update.recv() => {
-            health = new_health.context("closed channel")?;
+            health = new_health.context("closed membership list channel")?;
           }
           _ = sleep(CLEANUP) => {
               // the checking of the delete return value solves the race condition of
@@ -105,35 +110,21 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basi
     interval.tick().await;
 
     // connect to b random targets
-    let targets_receive = send!(tx, Targets);
+    let targets = send!(tx, Targets);
     match increment!(tx, me) {
       Ok(_) => {}
       Err(e) => tracing::error!("increment error: {}", e.to_string()),
     };
-    let gossip_receive = send!(tx, AliveList);
-    let gossip_request = match gossip_receive.await {
-      Ok(list) => list,
-      Err(e) => {
-        //log
-        continue;
-      }
-    };
-
-    let mut handles = match targets_receive.await {
-      Ok(targets) => targets
-        .into_iter()
-        .map(|member| {
-          tell(
-            format!("http://{}:{}", member.ip, member.port),
-            gossip_request.clone(),
-          )
-        })
-        .collect::<JoinSet<_>>(),
-      Err(_e) => {
-        // print that an error happened
-        continue;
-      }
-    };
+    let alive_list = send!(tx, AliveList);
+    let mut handles = targets
+      .into_iter()
+      .map(|member| {
+        tell(
+          format!("http://{}:{}", member.ip, member.port),
+          alive_list.clone(),
+        )
+      })
+      .collect::<JoinSet<_>>();
 
     while let Some(res) = handles.join_next().await {
       match res {
