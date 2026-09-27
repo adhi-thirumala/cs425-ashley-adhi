@@ -1,9 +1,11 @@
+mod command;
 mod gossip;
 mod membership;
 mod server;
 mod time;
 mod types;
 
+use membership::MembershipList;
 use std::{
   net::{IpAddr, Ipv4Addr, SocketAddr::V4, SocketAddrV4},
   time::SystemTime,
@@ -13,7 +15,7 @@ use tokio::{
   sync::mpsc::{self},
 };
 use tonic::transport::Server;
-use types::{Member, MembershipList, health::membership_service_server::MembershipServiceServer};
+use types::{Member, health::membership_service_server::MembershipServiceServer};
 
 use server::MembershipServer;
 
