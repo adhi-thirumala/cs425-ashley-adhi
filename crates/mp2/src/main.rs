@@ -1,21 +1,15 @@
 use atomic_float::AtomicF32;
-use futures::future::join_all;
-use hickory_resolver::Resolver;
-use hickory_resolver::net::runtime::TokioRuntimeProvider;
-use rand::rngs::ThreadRng;
-use std::error::Error;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, atomic::AtomicBool};
 use tokio::sync::mpsc::Sender;
-use tonic::transport::Endpoint;
-use tonic::{Request, Response, Status}; // Requires the `futures` crate
+use tonic::{Request, Response, Status};
 
+use crate::types::MembershipListCommand;
 use crate::types::health::control_request::Opt;
 use crate::types::health::{
   ControlRequest, ControlResponse, GossipRequest, GossipResponse,
-  membership_service_client::MembershipServiceClient, membership_service_server::MembershipService,
+  membership_service_server::MembershipService,
 };
-use crate::types::{MembershipList, MembershipListCommand};
 
 mod gossip;
 mod membership;

@@ -16,6 +16,30 @@ use tokio::{
 };
 use tonic::transport::Endpoint;
 
+// yes virtually duplicates but having a different names is valuable imo
+// but change if u have a different opinion
+macro_rules! send {
+  ($tx: expr, $command: ident) => {{
+    let (chan, receive) = oneshot::channel();
+    if let Err(e) = $tx.send(MembershipListCommand::$command(chan)).await {
+      // log
+      continue;
+    }
+
+    receive
+  }};
+}
+
+macro_rules! delete {
+  ($tx: expr, $member: ident, $health: ident) => {
+    let (success, rx) = oneshot::channel();
+    $tx.send(MembershipListCommand::Delete { $member, $health, success }).await?;
+    if rx.await? {
+      return Ok(());
+    }
+  }
+}
+
 /// this architecture seemingly fell out of heaven. initially, this was just a loop that waited
 /// T_FAIL seconds, sent a request to the membership list thread, and then checked the return value
 /// against the previous health value that we had. as i kept refactoring to make things
@@ -52,11 +76,7 @@ pub async fn check_fail(
               //    dead
               // 6. there is no check_fail task running for the node since it has joined.
               // 7. bad things happen
-            let (success, rx) = oneshot::channel();
-            tx.send(MembershipListCommand::Delete { member, health, success }).await?;
-            if rx.await? {
-                return Ok(());
-            }
+            delete!(tx, member, health);
           }
         }
       }
@@ -72,11 +92,7 @@ async fn gossip(tx: Sender<MembershipListCommand>, rng: &mut ThreadRng) {
     interval.tick().await;
 
     // connect to b random targets
-    let (chan, receive) = oneshot::channel();
-    if let Err(e) = tx.send(MembershipListCommand::Targets(chan)).await {
-      //log
-      continue;
-    }
+    let receive = send!(tx, Targets);
 
     match receive.await {
       Ok(t) => {
@@ -111,11 +127,7 @@ async fn gossip(tx: Sender<MembershipListCommand>, rng: &mut ThreadRng) {
           .collect::<Vec<_>>();
 
         let targets = join_all(target_futures).await;
-        let (chan, receive) = oneshot::channel();
-        if let Err(e) = tx.send(MembershipListCommand::AliveList(chan)).await {
-          //log
-          continue;
-        }
+        let receive = send!(tx, AliveList);
         let gossip_request = match receive.await {
           Ok(list) => list,
           Err(e) => {
