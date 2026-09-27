@@ -17,14 +17,22 @@ use tonic::transport::Server;
 use types::{health::membership_service_server::MembershipServiceServer};
 
 use server::MembershipServer;
+use clap::Parser;
+
+#[derive(Parser, Debug)]
+#[command(version, about, long_about = None)]
+struct Args {
+    #[arg(short, long)]
+    port: u16,
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+  let args = Args::parse();
   let (tx, rx) = mpsc::channel(512);
   let mut membership_list = MembershipList::new();
-  let port = 8080;
 
-  let node_service = MembershipServer::new(tx.clone(), port);
+  let node_service = MembershipServer::new(tx.clone(), args.port);
 
   select! {
     // starting grpc server
