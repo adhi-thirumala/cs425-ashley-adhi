@@ -2,7 +2,7 @@ mod command;
 mod gossip;
 mod membership;
 mod server;
-mod time;
+mod constants;
 mod types;
 
 use membership::MembershipList;
@@ -29,7 +29,7 @@ struct Args {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
   let args = Args::parse();
-  let (tx, rx) = mpsc::channel(512);
+  let (tx, rx) = mpsc::channel(constants::BUF_SIZE);
   let mut membership_list = MembershipList::new();
 
   let node_service = MembershipServer::new(tx.clone(), args.port);

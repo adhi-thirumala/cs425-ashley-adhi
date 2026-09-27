@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::gossip::check_fail;
-use crate::time;
+use crate::constants;
 use crate::types::{Health, Member, Status, health};
 use anyhow::Context;
 use anyhow::{Result, anyhow, bail};
@@ -167,7 +167,7 @@ impl MembershipList {
         .iter()
         .filter(|entry| entry.1.sus == Status::Alive)
         .count(),
-      time::FANOUT,
+      constants::FANOUT,
     ) //don't need to make into a vec, just keep chaining since we can make it an iter for free
     .into_iter()
     .map(|index| self.arr[index].0)
