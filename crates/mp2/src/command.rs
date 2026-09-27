@@ -1,5 +1,12 @@
-use std::{fmt, process, sync::atomic::Ordering};
+use std::{
+  fmt, process,
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
+};
 
+use atomic_float::AtomicF32;
 use clap::Command;
 use reedline_repl_rs::{
   Repl,
@@ -7,12 +14,13 @@ use reedline_repl_rs::{
 };
 use tokio::sync::{mpsc::Sender, oneshot};
 
-use crate::{membership::MembershipListCommand, server::MembershipServer};
-
+use crate::{membership::MembershipListCommand, types::Member};
 
 struct Context {
   tx: Sender<MembershipListCommand>,
-  me: MembershipServer,
+  me: Member,
+  suspicion_enabled: Arc<AtomicBool>,
+  drop_rate: Arc<AtomicF32>,
 }
 
 #[derive(Debug)]
@@ -38,7 +46,9 @@ impl fmt::Display for CustomError {
 
 impl std::error::Error for CustomError {}
 
-async fn list_mem(_args: ArgMatches, context: &mut Context) -> Result<Option<String>, CustomError> {
+type ReplReturn = Result<Option<String>, CustomError>;
+
+async fn list_mem(_args: ArgMatches, context: &mut Context) -> ReplReturn {
   let (chan, receive) = oneshot::channel();
   if let Err(e) = context
     .tx
@@ -63,33 +73,30 @@ async fn list_mem(_args: ArgMatches, context: &mut Context) -> Result<Option<Str
   Ok(Some(format!("Living nodes: {:?}", alive.nodes)))
 }
 
-fn list_self(_args: ArgMatches, _context: &mut Context) -> Result<Option<String>, CustomError> {
+fn list_self(_args: ArgMatches, _context: &mut Context) -> ReplReturn {
   Ok(Some(format!("PID: {}", process::id())))
 }
 
-fn join(_args: ArgMatches, _context: &mut Context) -> Result<Option<String>, CustomError> {
+fn join(_args: ArgMatches, context: &mut Context) -> ReplReturn {
   Ok(Some(format!(
     "Nodes implicitly call join on start up.  This node started at {:?}",
-    _context.me.info.timestamp
+    context.me.timestamp
   )))
 }
 
-fn leave(_args: ArgMatches, _context: &mut Context) -> Result<Option<String>, CustomError> {
+fn leave(_args: ArgMatches, _context: &mut Context) -> ReplReturn {
   process::exit(0);
 }
 
 // TODO: wtf
 // List all processes Pi ever suspected along with the time at which Pi suspected the process (since Pi launched)
-fn display_suspects(
-  _args: ArgMatches,
-  _context: &mut Context,
-) -> Result<Option<String> , CustomError> {
+fn display_suspects(_args: ArgMatches, _context: &mut Context) -> ReplReturn {
   Ok(Some(format!("PID: {}", process::id())))
 }
 
-fn switch(args: ArgMatches, context: &mut Context) -> Result<Option<String>, CustomError> {
+fn switch(args: ArgMatches, context: &mut Context) -> ReplReturn {
   // also need to send a message
-  context.me.suspicion_enabled.store(
+  context.suspicion_enabled.store(
     args
       .get_one::<String>("bool")
       .ok_or_else(|| CustomError::StringError("enter a bool".to_string()))?
@@ -99,47 +106,52 @@ fn switch(args: ArgMatches, context: &mut Context) -> Result<Option<String>, Cus
   );
   Ok(Some(format!(
     "SUSPICION_ENABLED={}",
-    context.me.suspicion_enabled.load(Ordering::Relaxed)
+    context.suspicion_enabled.load(Ordering::Relaxed)
   )))
 }
 
-fn display_protocol(
-  _args: ArgMatches,
-  context: &mut Context,
-) -> Result<Option<String>, CustomError> {
+fn display_protocol(_args: ArgMatches, context: &mut Context) -> ReplReturn {
   Ok(Some(format!(
     "SUSPICION_ENABLED={}",
-    context.me.suspicion_enabled.load(Ordering::Relaxed)
+    context.suspicion_enabled.load(Ordering::Relaxed)
   )))
 }
 
-fn set_drop_rate(args: ArgMatches, context: &mut Context) -> Result<Option<String>, CustomError> {
+fn set_drop_rate(args: ArgMatches, context: &mut Context) -> ReplReturn {
   // also need to send a message
   let rate = args
     .get_one::<String>("rate")
     .ok_or_else(|| CustomError::StringError("enter a rate".to_string()))?
     .parse()
-    .map_err(|_| CustomError::StringError("could not parse string to gloat".to_string()))?;
-  context.me.drop_rate.store(rate, Ordering::Relaxed);
+    .map_err(|_| CustomError::StringError("could not parse string to float".to_string()))?;
+  context.drop_rate.store(rate, Ordering::Relaxed);
   Ok(Some(format!(
     "Drop rate set to: {}",
-    context.me.drop_rate.load(Ordering::Relaxed)
+    context.drop_rate.load(Ordering::Relaxed)
   )))
 }
 
 // ??
-async fn update_prompt<T>(_context: &mut T) -> Result<Option<String>, CustomError> {
+async fn update_prompt<T>(_context: &mut T) -> ReplReturn {
   Ok(Some("updated".to_string()))
 }
 
 pub async fn repl(
   tx: Sender<MembershipListCommand>,
-  me: MembershipServer,
+  me: Member,
+  suspicion_enabled: Arc<AtomicBool>,
+  drop_rate: Arc<AtomicF32>,
 ) -> Result<(), reedline_repl_rs::Error> {
-  let context = Context { tx, me };
+  let context = Context {
+    tx,
+    me,
+    suspicion_enabled,
+    drop_rate,
+  };
   let mut repl = Repl::new(context)
     .with_name("dgroup")
     .with_description("a distributed membership protocol for CS 425")
+    .with_prompt("dgroup> ")
     .with_command(Command::new("list_self"), list_self)
     .with_command_async(Command::new("list_mem"), |args, context| {
       Box::pin(list_mem(args, context))
@@ -155,8 +167,7 @@ pub async fn repl(
     .with_command(
       Command::new("set_drop_rate").arg(Arg::new("rate").required(true)),
       set_drop_rate,
-    )
-    .with_on_after_command_async(|context| Box::pin(update_prompt(context)));
+    );
 
   repl.run_async().await
 }
