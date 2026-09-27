@@ -64,10 +64,10 @@ impl MembershipList {
   }
 
   pub fn get(&mut self, member: Member) -> Option<Health> {
-    return match self.map.get(&member) {
+    match self.map.get(&member) {
       Some(val) => Some(self.arr[*val].1),
       None => None,
-    };
+    }
   }
 
   pub fn update(&mut self, idx: usize, sus: Status, counter: u64) -> Result<()> {
@@ -79,7 +79,7 @@ impl MembershipList {
       val.1.counter = counter;
       val.2.blocking_send(val.1)?;
     }
-    return Ok(());
+    Ok(())
   }
 
   pub fn insert(&mut self, member: Member, health: Health, sender: Sender<Health>) {
@@ -102,7 +102,7 @@ impl MembershipList {
       self.map.remove(&member);
       return true;
     }
-    return false;
+    false
   }
 
   pub fn mark_dead(&mut self, member: Member, health: Health) {
