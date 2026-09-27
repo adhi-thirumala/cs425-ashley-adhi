@@ -21,7 +21,7 @@ use server::MembershipServer;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-  let (tx, rx) = mpsc::channel(20);
+  let (tx, rx) = mpsc::channel(512);
   let mut membership_list = MembershipList::new();
   let me = Member {
     ip: "0.0.0.0".parse::<IpAddr>().expect("should parse"), // TODO fix
@@ -34,7 +34,7 @@ async fn main() -> anyhow::Result<()> {
   select! {
     // starting grpc server
     res = Server::builder()
-      .add_service(MembershipServiceServer::new(node_service))
+      .add_service(MembershipServiceServer::new(node_service.clone()))
       .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), me.port))) => {
     }
     // starting gossip task
@@ -42,7 +42,12 @@ async fn main() -> anyhow::Result<()> {
 
     }
     // starting membership list thread
-    res = membership_list.start(rx, tx) => {
+    res = membership_list.start(rx, tx.clone()) => {
+
+    }
+
+    // starting the repl
+    res = command::repl(tx.clone(), node_service) => {
 
     }
   }
