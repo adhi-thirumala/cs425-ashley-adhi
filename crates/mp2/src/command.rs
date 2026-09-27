@@ -45,7 +45,7 @@ async fn list_mem(_args: ArgMatches, context: &mut Context) -> Result<Option<Str
     .send(MembershipListCommand::AliveList(chan))
     .await
   {
-    // log
+    tracing::error!("failed to call alive list with error: {}", e.to_string());
     return Err(CustomError::StringError(
       "could not get alive list".to_string(),
     ));
@@ -53,7 +53,7 @@ async fn list_mem(_args: ArgMatches, context: &mut Context) -> Result<Option<Str
   let alive = match receive.await {
     Ok(list) => list,
     Err(e) => {
-      //log
+      tracing::error!("failed to get alive list with error: {}", e.to_string());
       return Err(CustomError::StringError(
         "could not get alive list".to_string(),
       ));
@@ -83,7 +83,7 @@ fn leave(_args: ArgMatches, _context: &mut Context) -> Result<Option<String>, Cu
 fn display_suspects(
   _args: ArgMatches,
   _context: &mut Context,
-) -> Result<(Option<String>), CustomError> {
+) -> Result<Option<String> , CustomError> {
   Ok(Some(format!("PID: {}", process::id())))
 }
 
@@ -106,7 +106,7 @@ fn switch(args: ArgMatches, context: &mut Context) -> Result<Option<String>, Cus
 fn display_protocol(
   _args: ArgMatches,
   context: &mut Context,
-) -> Result<(Option<String>), CustomError> {
+) -> Result<Option<String>, CustomError> {
   Ok(Some(format!(
     "SUSPICION_ENABLED={}",
     context.me.suspicion_enabled.load(Ordering::Relaxed)

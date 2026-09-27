@@ -1,4 +1,6 @@
+use crate::membership::MembershipListCommand::{Targets, AliveList};
 use std::error::Error;
+use std::net::IpAddr;
 
 use crate::membership::MembershipListCommand;
 use crate::constants::{CLEANUP, FAIL, GOSSIP};
@@ -17,18 +19,19 @@ use tokio::{
   time::sleep,
 };
 use tonic::transport::Endpoint;
+use tracing::info;
 
 macro_rules! send {
   ($tx: expr, $command: ident) => {{
     let (sender, receive) = oneshot::channel();
     if let Err(e) = $tx.send(MembershipListCommand::$command(sender)).await {
-      // log
+      tracing::error!("failed to send command with error: {}", e.to_string());
       continue;
     }
     match receive.await {
       Ok(val) => val,
       Err(e) => {
-        //log
+        tracing::error!("failed to process {} with error: {}", stringify!($command), e.to_string());
         continue;
       }
     }
@@ -80,6 +83,7 @@ pub async fn check_fail(
     }
     _ = sleep(FAIL) => {
       tx.send(MembershipListCommand::MarkDead { member: member.clone(), health: health.clone() }).await?;
+      info!("Node <{}, {}, {:?} marked as failed", member.ip, member.port, member.timestamp);
         select! {
           new_health = health_update.recv() => {
             health = new_health.context("closed membership list channel")?;
@@ -117,6 +121,42 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basi
       Err(e) => tracing::error!("increment error: {}", e.to_string()),
     };
     let alive_list = send!(tx, AliveList);
+
+    for node in &alive_list.nodes {
+      let sus = node.sus();
+      let ip = match node
+        .addr
+        .clone()
+        .context("no address") 
+        .and_then(IpAddr::try_from) 
+      {
+        Ok(ip) => ip, 
+        Err(e)=> {
+          tracing::error!("could not parse address with error: {}", e.to_string()); 
+          continue;
+        }
+      };
+
+      match sus {
+        crate::types::health::Status::Unspecified => tracing::error!(
+          "Gossiping node <{}, {}, {:?}> with unspecified status",
+          ip,
+          node.port,
+          node.time,
+        ),
+        crate::types::health::Status::Alive => {}
+        crate::types::health::Status::Sus => info!(
+          "Gossiping that node <{}, {}, {:?} is suspicious",
+          ip, node.port, node.time
+        ),
+        crate::types::health::Status::Failed => info!(
+          "Gossiping that node <{}, {}, {:?} has failed",
+          ip, node.port, node.time
+        ),
+      }
+
+    }
+
     let mut handles = targets
       .into_iter()
       .map(|member| {

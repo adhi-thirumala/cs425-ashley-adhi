@@ -1,34 +1,56 @@
 mod command;
+mod constants;
 mod gossip;
 mod membership;
 mod server;
-mod constants;
 mod types;
 
 use membership::MembershipList;
-use std::{
-  net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4},
-};
+use std::net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4};
 use tokio::{
   select,
   sync::mpsc::{self},
 };
 use tonic::transport::Server;
-use types::{health::membership_service_server::MembershipServiceServer};
+use tracing_subscriber::{
+  EnvFilter, fmt::{self, time::ChronoLocal}, layer::SubscriberExt, util::SubscriberInitExt,
+};
+use types::health::membership_service_server::MembershipServiceServer;
 
-use server::MembershipServer;
 use clap::Parser;
+use server::MembershipServer;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 struct Args {
-    #[arg(short, long)]
-    port: u16,
+  #[arg(short, long)]
+  port: u16,
+
+  #[arg(short, long)]
+  machine_num: u8,
+}
+
+fn init_logging(machine_num: u8) -> tracing_appender::non_blocking::WorkerGuard {
+  let file_appender = tracing_appender::rolling::never(".", format!("machine.{}.log", machine_num));
+  let (writer, guard) = tracing_appender::non_blocking(file_appender);
+  let file_layer = fmt::layer()
+    .with_writer(writer)
+    .with_ansi(false)
+    .with_timer(ChronoLocal::rfc_3339());
+
+  tracing_subscriber::registry()
+    .with(EnvFilter::new("info"))
+    .with(file_layer)
+    .init();
+
+  guard
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-  let args = Args::parse();
+  let args: Args = Args::parse();
+  let _guard = init_logging(args.machine_num);
+
   let (tx, rx) = mpsc::channel(constants::BUF_SIZE);
   let mut membership_list = MembershipList::new();
 
