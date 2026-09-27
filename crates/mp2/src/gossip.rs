@@ -97,7 +97,7 @@ pub async fn check_fail(
   }
 }
 
-async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basic! */) {
+pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basic! */) {
   let mut interval = tokio::time::interval(GOSSIP);
   interval.tick().await; // "The first tick completes immediately"
   interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

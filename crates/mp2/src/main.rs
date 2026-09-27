@@ -1,15 +1,21 @@
 use atomic_float::AtomicF32;
+use std::net::SocketAddr::V4;
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, atomic::AtomicBool};
-use tokio::sync::mpsc::Sender;
+use std::time::SystemTime;
+use tokio::select;
+use tokio::sync::mpsc::{self, Sender};
+use tonic::transport::Server;
 use tonic::{Request, Response, Status};
 
-use crate::types::MembershipListCommand;
 use crate::types::health::control_request::Opt;
+use crate::types::health::membership_service_server::MembershipServiceServer;
 use crate::types::health::{
   ControlRequest, ControlResponse, GossipRequest, GossipResponse,
   membership_service_server::MembershipService,
 };
+use crate::types::{Member, MembershipList, MembershipListCommand};
 
 mod gossip;
 mod membership;
@@ -61,16 +67,38 @@ impl MembershipService for MembershipServer {
   }
 }
 
-fn main() {
-  println!("Hello, world!");
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+  let (tx, rx) = mpsc::channel(20);
+  let mut membership_list = MembershipList::new();
+  let me = Member {
+    ip: "0.0.0.0".parse::<IpAddr>().expect("should parse"), // TODO fix
+    port: 8080,
+    timestamp: SystemTime::now(),
+  };
 
-  // tokio select so when one goes down they all go down
-  // tokio select between
-  // starting grpc server
-  // starting gossip task
-  // starting membership list thread
-  // i think this is it?
-  //    - adhi
+  let node_service = MembershipServer {
+    suspicion_enabled: Arc::new(AtomicBool::new(false)),
+    drop_rate: Arc::new(AtomicF32::new(0.0)),
+    list: tx.clone(),
+  };
 
-  // Ok(())
+  select! {
+    // starting grpc server
+    res = Server::builder()
+      .add_service(MembershipServiceServer::new(node_service))
+      .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), me.port))) => {
+
+      }
+    // starting gossip task
+    _ = gossip::gossip(tx.clone(), me) => {
+
+    }
+    // starting membership list thread
+    res = membership_list.start(rx, tx) => {
+
+    }
+  }
+
+  Ok(())
 }

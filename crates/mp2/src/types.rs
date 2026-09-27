@@ -4,7 +4,7 @@ use rand::{rngs::ThreadRng, seq::index::sample};
 use std::{collections::HashMap, net::IpAddr, time::SystemTime};
 use tokio::sync::{mpsc::Sender, oneshot};
 
-use crate::{gossip::check_fail, time, types};
+use crate::{time, types};
 
 pub mod health {
   tonic::include_proto!("health.v1");
