@@ -50,6 +50,9 @@ pub enum MembershipListCommand {
   },
   Targets(oneshot::Sender<Vec<Member>>),
   AliveList(oneshot::Sender<health::GossipRequest>),
+  Inc {
+    member: Member,
+  },
 }
 
 impl MembershipList {
@@ -67,7 +70,6 @@ impl MembershipList {
     };
   }
 
-  // should restart t_fail
   pub fn update(&mut self, idx: usize, sus: Status, counter: u64) -> Result<()> {
     if counter > self.arr[idx].1.counter {
       let Some(val) = self.arr.get_mut(idx) else {
@@ -143,6 +145,16 @@ impl MembershipList {
     .into_iter()
     .map(|index| self.arr[index].0)
     .collect::<Vec<_>>()
+  }
+
+  pub fn increment(&mut self, member: Member) {
+    let Some(idx) = self.map.get(&member) else {
+      return;
+    };
+    let Some(val) = self.arr.get_mut(*idx) else {
+      return;
+    };
+    val.1.counter += 1; // if a u64 counter increases every 300ns, it takes ~175,000 years to overflow
   }
 }
 

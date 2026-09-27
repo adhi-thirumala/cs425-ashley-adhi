@@ -43,6 +43,7 @@ impl MembershipList {
         MembershipListCommand::AliveList(sender) => sender
           .send(self.alive_list())
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
+        MembershipListCommand::Inc { member } => self.increment(member),
       };
     }
   }
