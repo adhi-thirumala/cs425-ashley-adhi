@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
+use crate::constants;
 use crate::gossip::check_fail;
-use crate::time;
 use crate::types::{Health, Member, Status, health};
 use anyhow::Context;
 use anyhow::{Result, anyhow, bail};
@@ -10,6 +10,7 @@ use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
 use tokio::sync::mpsc::{self, Sender};
 use tokio::sync::oneshot;
+use tracing::info;
 
 /// bespoke data structure nonsense
 pub struct MembershipList {
@@ -19,7 +20,7 @@ pub struct MembershipList {
 
 pub enum MembershipListCommand {
   Merge(health::GossipRequest),
-  Get(Member, oneshot::Sender<Option<Health>>),
+  // Get(Member, oneshot::Sender<Option<Health>>),
   MarkDead {
     member: Member,
     health: Health,
@@ -56,14 +57,14 @@ impl MembershipList {
       };
       match command {
         MembershipListCommand::Merge(new_list) => self.merge(new_list, &sender)?,
-        MembershipListCommand::Get(member, sender) => match self.get(member) {
-          Some(health) => {
-            sender
-              .send(Some(health))
-              .map_err(|_| anyhow!("failed to send get result back"))?;
-          }
-          None => (),
-        },
+        // MembershipListCommand::Get(member, sender) => match self.get(member) {
+        //   Some(health) => {
+        //     sender
+        //       .send(Some(health))
+        //       .map_err(|_| anyhow!("failed to send get result back"))?;
+        //   }
+        //   None => (),
+        // },
         MembershipListCommand::MarkDead { member, health } => {
           self.mark_dead(member, health);
         }
@@ -122,6 +123,10 @@ impl MembershipList {
             sus: sus.into(),
             counter: node.counter,
           };
+          info!(
+            "Node <{}, {}, {:?}> has joined",
+            member.ip, member.port, member.timestamp
+          );
           self.insert(member, health, tx.clone());
           let sender = sender.clone();
           tokio::spawn(async move { check_fail(member, health, sender, rx).await });
@@ -167,7 +172,7 @@ impl MembershipList {
         .iter()
         .filter(|entry| entry.1.sus == Status::Alive)
         .count(),
-      time::FANOUT,
+      constants::FANOUT,
     ) //don't need to make into a vec, just keep chaining since we can make it an iter for free
     .into_iter()
     .map(|index| self.arr[index].0)
@@ -184,12 +189,12 @@ impl MembershipList {
     val.1.counter += 1; // if a u64 counter increases every 300ns, it takes ~175,000 years to overflow
   }
 
-  fn get(&mut self, member: Member) -> Option<Health> {
-    match self.map.get(&member) {
-      Some(val) => Some(self.arr[*val].1),
-      None => None,
-    }
-  }
+  // fn get(&mut self, member: Member) -> Option<Health> {
+  //   match self.map.get(&member) {
+  //     Some(val) => Some(self.arr[*val].1),
+  //     None => None,
+  //   }
+  // }
 
   fn update(&mut self, idx: usize, sus: Status, counter: u64) -> Result<()> {
     if counter > self.arr[idx].1.counter {
@@ -221,6 +226,10 @@ impl MembershipList {
     if health.counter >= self.arr[idx].1.counter {
       self.arr.swap_remove(idx);
       self.map.remove(&member);
+      info!(
+        "Node <{}, {}, {:?} has been deleted",
+        member.ip, member.port, member.timestamp
+      );
       return true;
     }
     false

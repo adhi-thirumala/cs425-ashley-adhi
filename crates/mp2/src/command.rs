@@ -55,7 +55,7 @@ async fn list_mem(_args: ArgMatches, context: &mut Context) -> ReplReturn {
     .send(MembershipListCommand::AliveList(chan))
     .await
   {
-    // log
+    tracing::error!("failed to call alive list with error: {}", e.to_string());
     return Err(CustomError::StringError(
       "could not get alive list".to_string(),
     ));
@@ -63,7 +63,7 @@ async fn list_mem(_args: ArgMatches, context: &mut Context) -> ReplReturn {
   let alive = match receive.await {
     Ok(list) => list,
     Err(e) => {
-      //log
+      tracing::error!("failed to get alive list with error: {}", e.to_string());
       return Err(CustomError::StringError(
         "could not get alive list".to_string(),
       ));

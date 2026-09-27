@@ -1,44 +1,66 @@
 mod command;
+mod constants;
 mod gossip;
 mod membership;
 mod server;
-mod time;
 mod types;
 
 use membership::MembershipList;
-use std::{
-  net::{IpAddr, Ipv4Addr, SocketAddr::V4, SocketAddrV4},
-  time::SystemTime,
-};
+use std::net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4};
 use tokio::{
   select,
   sync::mpsc::{self},
 };
 use tonic::transport::Server;
-use types::{Member, health::membership_service_server::MembershipServiceServer};
+use tracing_subscriber::{
+  EnvFilter, fmt::{self, time::ChronoLocal}, layer::SubscriberExt, util::SubscriberInitExt,
+};
+use types::health::membership_service_server::MembershipServiceServer;
 
+use clap::Parser;
 use server::MembershipServer;
+
+#[derive(Parser, Debug)]
+#[command(version, about, long_about = None)]
+struct Args {
+  #[arg(short, long)]
+  port: u16,
+
+  #[arg(short, long)]
+  machine_num: u8,
+}
+
+fn init_logging(machine_num: u8) {
+  let file_appender = tracing_appender::rolling::never(".", format!("machine.{}.log", machine_num));
+  let file_layer = fmt::layer()
+    .with_writer(file_appender)
+    .with_ansi(false)
+    .with_timer(ChronoLocal::rfc_3339());
+
+  tracing_subscriber::registry()
+    .with(EnvFilter::new("info"))
+    .with(file_layer)
+    .init();
+}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-  let (tx, rx) = mpsc::channel(512);
-  let mut membership_list = MembershipList::new();
-  let me = Member {
-    ip: "0.0.0.0".parse::<IpAddr>().expect("should parse"), // TODO fix
-    port: 8080,
-    timestamp: SystemTime::now(),
-  };
+  let args: Args = Args::parse();
+  init_logging(args.machine_num);
 
-  let node_service = MembershipServer::new(tx.clone());
+  let (tx, rx) = mpsc::channel(constants::BUF_SIZE);
+  let mut membership_list = MembershipList::new();
+
+  let node_service = MembershipServer::new(tx.clone(), args.port);
 
   select! {
     // starting grpc server
     res = Server::builder()
       .add_service(MembershipServiceServer::new(node_service.clone()))
-      .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), me.port))) => {
+      .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), node_service.info.port))) => {
     }
     // starting gossip task
-    _ = gossip::gossip(tx.clone(), me) => {
+    _ = gossip::gossip(tx.clone(), node_service.info) => {
 
     }
     // starting membership list thread
