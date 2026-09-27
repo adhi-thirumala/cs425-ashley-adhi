@@ -4,8 +4,9 @@ use crate::types::health::{
   ControlRequest, ControlResponse, GossipRequest, GossipResponse, control_request::Opt,
   membership_service_server::MembershipService,
 };
+use anyhow::Result;
 use atomic_float::AtomicF32;
-use std::net::IpAddr;
+use std::net::UdpSocket;
 use std::sync::{
   Arc,
   atomic::{AtomicBool, Ordering},
@@ -23,11 +24,11 @@ pub struct MembershipServer {
 }
 
 impl MembershipServer {
-  pub fn new(list: Sender<MembershipListCommand>) -> Self {
+  pub fn new(list: Sender<MembershipListCommand>, port: u16) -> Self {
     MembershipServer {
       info: Member {
-        ip: "0.0.0.0".parse::<IpAddr>().expect("should parse"), // TODO fix
-        port: 8080,
+        ip: get_local_ip().expect("can determine local ip"),
+        port: port,
         timestamp: SystemTime::now(),
       },
       suspicion_enabled: Arc::new(false.into()),
@@ -35,6 +36,12 @@ impl MembershipServer {
       list,
     }
   }
+}
+
+fn get_local_ip() -> Option<std::net::IpAddr> {
+  let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+  socket.connect("8.8.8.8:80").ok()?;
+  socket.local_addr().ok().map(|addr| addr.ip())
 }
 
 // listens for gossip and control messages and acts accordingly

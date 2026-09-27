@@ -7,15 +7,14 @@ mod types;
 
 use membership::MembershipList;
 use std::{
-  net::{IpAddr, Ipv4Addr, SocketAddr::V4, SocketAddrV4},
-  time::SystemTime,
+  net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4},
 };
 use tokio::{
   select,
   sync::mpsc::{self},
 };
 use tonic::transport::Server;
-use types::{Member, health::membership_service_server::MembershipServiceServer};
+use types::{health::membership_service_server::MembershipServiceServer};
 
 use server::MembershipServer;
 
@@ -23,22 +22,18 @@ use server::MembershipServer;
 async fn main() -> anyhow::Result<()> {
   let (tx, rx) = mpsc::channel(512);
   let mut membership_list = MembershipList::new();
-  let me = Member {
-    ip: "0.0.0.0".parse::<IpAddr>().expect("should parse"), // TODO fix
-    port: 8080,
-    timestamp: SystemTime::now(),
-  };
+  let port = 8080;
 
-  let node_service = MembershipServer::new(tx.clone());
+  let node_service = MembershipServer::new(tx.clone(), port);
 
   select! {
     // starting grpc server
     res = Server::builder()
       .add_service(MembershipServiceServer::new(node_service.clone()))
-      .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), me.port))) => {
+      .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), node_service.info.port))) => {
     }
     // starting gossip task
-    _ = gossip::gossip(tx.clone(), me) => {
+    _ = gossip::gossip(tx.clone(), node_service.info) => {
 
     }
     // starting membership list thread
