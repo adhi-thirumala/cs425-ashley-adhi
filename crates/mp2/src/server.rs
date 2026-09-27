@@ -1,25 +1,35 @@
 use crate::membership::MembershipListCommand;
+use crate::types::Member;
 use crate::types::health::{
   ControlRequest, ControlResponse, GossipRequest, GossipResponse, control_request::Opt,
   membership_service_server::MembershipService,
 };
 use atomic_float::AtomicF32;
+use std::net::IpAddr;
 use std::sync::{
   Arc,
   atomic::{AtomicBool, Ordering},
 };
+use std::time::SystemTime;
 use tokio::sync::mpsc::Sender;
 use tonic::{Request, Response, Status};
 
+#[derive(Clone)]
 pub struct MembershipServer {
-  suspicion_enabled: Arc<AtomicBool>,
-  drop_rate: Arc<AtomicF32>,
-  list: Sender<MembershipListCommand>,
+  pub(crate) info: Member,
+  pub(crate) suspicion_enabled: Arc<AtomicBool>,
+  pub(crate) drop_rate: Arc<AtomicF32>,
+  pub(crate) list: Sender<MembershipListCommand>,
 }
 
 impl MembershipServer {
   pub fn new(list: Sender<MembershipListCommand>) -> Self {
     MembershipServer {
+      info: Member {
+        ip: "0.0.0.0".parse::<IpAddr>().expect("should parse"), // TODO fix
+        port: 8080,
+        timestamp: SystemTime::now(),
+      },
       suspicion_enabled: Arc::new(false.into()),
       drop_rate: Arc::new(0.0.into()),
       list,

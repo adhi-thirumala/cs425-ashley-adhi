@@ -7,7 +7,8 @@ use reedline_repl_rs::{
 };
 use tokio::sync::{mpsc::Sender, oneshot};
 
-use crate::types::{MembershipListCommand, MembershipServer};
+use crate::{membership::MembershipListCommand, server::MembershipServer};
+
 
 struct Context {
   tx: Sender<MembershipListCommand>,
