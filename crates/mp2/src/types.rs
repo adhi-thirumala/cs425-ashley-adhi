@@ -1,7 +1,8 @@
 use anyhow::{Result, anyhow, bail};
+use atomic_float::AtomicF32;
 use prost_types::Timestamp;
 use rand::{rngs::ThreadRng, seq::index::sample};
-use std::{collections::HashMap, net::IpAddr, time::SystemTime};
+use std::{collections::HashMap, net::IpAddr, sync::{Arc, atomic::AtomicBool}, time::SystemTime};
 use tokio::sync::{mpsc::Sender, oneshot};
 
 use crate::{time, types};
@@ -156,6 +157,14 @@ impl MembershipList {
     };
     val.1.counter += 1; // if a u64 counter increases every 300ns, it takes ~175,000 years to overflow
   }
+}
+
+#[derive(Clone)]
+pub struct MembershipServer {
+  pub(crate) info: Member,
+  pub(crate) suspicion_enabled: Arc<AtomicBool>,
+  pub(crate) drop_rate: Arc<AtomicF32>,
+  pub(crate) list: Sender<MembershipListCommand>,
 }
 
 impl Default for MembershipList {

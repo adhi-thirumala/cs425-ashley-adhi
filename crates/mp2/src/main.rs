@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::SystemTime;
 use tokio::select;
-use tokio::sync::mpsc::{self, Sender};
+use tokio::sync::mpsc::{self};
 use tonic::transport::Server;
 use tonic::{Request, Response, Status};
 
@@ -15,18 +15,13 @@ use crate::types::health::{
   ControlRequest, ControlResponse, GossipRequest, GossipResponse,
   membership_service_server::MembershipService,
 };
-use crate::types::{Member, MembershipList, MembershipListCommand};
+use crate::types::{Member, MembershipList, MembershipListCommand, MembershipServer};
 
+mod command;
 mod gossip;
 mod membership;
 mod time;
 mod types;
-
-pub struct MembershipServer {
-  suspicion_enabled: Arc<AtomicBool>,
-  drop_rate: Arc<AtomicF32>,
-  list: Sender<MembershipListCommand>,
-}
 
 // listens for gossip and control messages and acts accordingly
 #[tonic::async_trait]
@@ -69,7 +64,7 @@ impl MembershipService for MembershipServer {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-  let (tx, rx) = mpsc::channel(20);
+  let (tx, rx) = mpsc::channel(512);
   let mut membership_list = MembershipList::new();
   let me = Member {
     ip: "0.0.0.0".parse::<IpAddr>().expect("should parse"), // TODO fix
@@ -78,6 +73,7 @@ async fn main() -> anyhow::Result<()> {
   };
 
   let node_service = MembershipServer {
+    info: me,
     suspicion_enabled: Arc::new(AtomicBool::new(false)),
     drop_rate: Arc::new(AtomicF32::new(0.0)),
     list: tx.clone(),
@@ -86,7 +82,7 @@ async fn main() -> anyhow::Result<()> {
   select! {
     // starting grpc server
     res = Server::builder()
-      .add_service(MembershipServiceServer::new(node_service))
+      .add_service(MembershipServiceServer::new(node_service.clone()))
       .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), me.port))) => {
 
       }
@@ -95,7 +91,12 @@ async fn main() -> anyhow::Result<()> {
 
     }
     // starting membership list thread
-    res = membership_list.start(rx, tx) => {
+    res = membership_list.start(rx, tx.clone()) => {
+
+    }
+
+    // starting the repl
+    res = command::repl(tx.clone(), node_service) => {
 
     }
   }
