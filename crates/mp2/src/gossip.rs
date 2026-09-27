@@ -1,4 +1,3 @@
-use crate::membership::MembershipListCommand::{Targets, AliveList};
 use std::error::Error;
 use std::net::IpAddr;
 

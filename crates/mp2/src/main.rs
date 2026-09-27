@@ -30,11 +30,10 @@ struct Args {
   machine_num: u8,
 }
 
-fn init_logging(machine_num: u8) -> tracing_appender::non_blocking::WorkerGuard {
+fn init_logging(machine_num: u8) {
   let file_appender = tracing_appender::rolling::never(".", format!("machine.{}.log", machine_num));
-  let (writer, guard) = tracing_appender::non_blocking(file_appender);
   let file_layer = fmt::layer()
-    .with_writer(writer)
+    .with_writer(file_appender)
     .with_ansi(false)
     .with_timer(ChronoLocal::rfc_3339());
 
@@ -42,14 +41,12 @@ fn init_logging(machine_num: u8) -> tracing_appender::non_blocking::WorkerGuard 
     .with(EnvFilter::new("info"))
     .with(file_layer)
     .init();
-
-  guard
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
   let args: Args = Args::parse();
-  let _guard = init_logging(args.machine_num);
+  init_logging(args.machine_num);
 
   let (tx, rx) = mpsc::channel(constants::BUF_SIZE);
   let mut membership_list = MembershipList::new();
