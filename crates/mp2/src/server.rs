@@ -1,9 +1,7 @@
-use crate::types::{
-  MembershipListCommand,
-  health::{
-    ControlRequest, ControlResponse, GossipRequest, GossipResponse, control_request::Opt,
-    membership_service_server::MembershipService,
-  },
+use crate::membership::MembershipListCommand;
+use crate::types::health::{
+  ControlRequest, ControlResponse, GossipRequest, GossipResponse, control_request::Opt,
+  membership_service_server::MembershipService,
 };
 use atomic_float::AtomicF32;
 use std::sync::{

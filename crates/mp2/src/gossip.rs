@@ -1,9 +1,10 @@
 use std::error::Error;
 
+use crate::membership::MembershipListCommand;
 use crate::time::{CLEANUP, FAIL, GOSSIP};
 use crate::types::health::GossipRequest;
 use crate::types::health::membership_service_client::MembershipServiceClient;
-use crate::types::{Health, Member, MembershipListCommand};
+use crate::types::{Health, Member};
 use anyhow::{Context, Result, bail};
 use dshared::MAX_MESSAGE_SIZE;
 use tokio::task::JoinSet;

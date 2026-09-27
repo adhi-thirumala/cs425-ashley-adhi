@@ -1,10 +1,49 @@
+use std::collections::HashMap;
+
 use crate::gossip::check_fail;
-use crate::types::{Health, Member, MembershipList, MembershipListCommand, health};
+use crate::time;
+use crate::types::{Health, Member, Status, health};
 use anyhow::Context;
 use anyhow::{Result, anyhow, bail};
-use tokio::sync::mpsc::{self};
+use prost_types::Timestamp;
+use rand::rngs::ThreadRng;
+use rand::seq::index::sample;
+use tokio::sync::mpsc::{self, Sender};
+use tokio::sync::oneshot;
+
+/// bespoke data structure nonsense
+pub struct MembershipList {
+  map: HashMap<Member, usize>,
+  arr: Vec<(Member, Health, Sender<Health>)>,
+}
+
+pub enum MembershipListCommand {
+  Merge(health::GossipRequest),
+  Get(Member, oneshot::Sender<Option<Health>>),
+  MarkDead {
+    member: Member,
+    health: Health,
+  },
+  Delete {
+    member: Member,
+    health: Health,
+    success: oneshot::Sender<bool>,
+  },
+  Targets(oneshot::Sender<Vec<Member>>),
+  AliveList(oneshot::Sender<health::GossipRequest>),
+  Inc {
+    member: Member,
+  },
+}
 
 impl MembershipList {
+  pub fn new() -> Self {
+    Self {
+      map: HashMap::new(),
+      arr: Vec::new(),
+    }
+  }
+
   pub async fn start(
     &mut self,
     mut receiver: mpsc::Receiver<MembershipListCommand>,
@@ -91,5 +130,105 @@ impl MembershipList {
       Ok(())
     })?;
     Ok(())
+  }
+
+  pub fn mark_dead(&mut self, member: Member, health: Health) {
+    let Some(idx) = self.map.get(&member) else {
+      return;
+    };
+    let Some(val) = self.arr.get_mut(*idx) else {
+      return;
+    };
+    if health.counter >= val.1.counter {
+      val.1.sus = Status::Failed;
+    }
+  }
+
+  pub fn alive_list(&self) -> health::GossipRequest {
+    let mut nodes: Vec<health::Node> = Vec::new();
+    self.arr.iter().for_each(|val| {
+      nodes.push(health::Node {
+        time: Some(Timestamp::from(val.0.timestamp)),
+        port: val.0.port.into(),
+        sus: health::Status::from(val.1.sus).into(),
+        counter: val.1.counter,
+        addr: Some(val.0.ip.into()),
+      });
+    });
+
+    health::GossipRequest { nodes }
+  }
+
+  pub fn get_targets(&self, rng: &mut ThreadRng) -> Vec<Member> {
+    sample(
+      rng,
+      self
+        .arr
+        .iter()
+        .filter(|entry| entry.1.sus == Status::Alive)
+        .count(),
+      time::FANOUT,
+    ) //don't need to make into a vec, just keep chaining since we can make it an iter for free
+    .into_iter()
+    .map(|index| self.arr[index].0)
+    .collect::<Vec<_>>()
+  }
+
+  pub fn increment(&mut self, member: Member) {
+    let Some(idx) = self.map.get(&member) else {
+      return;
+    };
+    let Some(val) = self.arr.get_mut(*idx) else {
+      return;
+    };
+    val.1.counter += 1; // if a u64 counter increases every 300ns, it takes ~175,000 years to overflow
+  }
+
+  fn get(&mut self, member: Member) -> Option<Health> {
+    match self.map.get(&member) {
+      Some(val) => Some(self.arr[*val].1),
+      None => None,
+    }
+  }
+
+  fn update(&mut self, idx: usize, sus: Status, counter: u64) -> Result<()> {
+    if counter > self.arr[idx].1.counter {
+      let Some(val) = self.arr.get_mut(idx) else {
+        bail!("updated index that doesn't exist");
+      };
+      val.1.sus = sus;
+      val.1.counter = counter;
+      val.2.blocking_send(val.1)?;
+    }
+    Ok(())
+  }
+
+  fn insert(&mut self, member: Member, health: Health, sender: Sender<Health>) {
+    self.map.insert(member, self.arr.len());
+    self.arr.push((member, health, sender));
+  }
+
+  fn delete(&mut self, member: Member, health: Health) -> bool {
+    let idx = match self.map.get(&member) {
+      Some(idx) => *idx,
+      None => {
+        return false;
+      }
+    };
+    if let Some(entry) = self.map.get_mut(&(self.arr[self.arr.len() - 1].0)) {
+      *entry = idx;
+    }
+    if health.counter >= self.arr[idx].1.counter {
+      self.arr.swap_remove(idx);
+      self.map.remove(&member);
+      return true;
+    }
+    false
+  }
+}
+
+impl Default for MembershipList {
+  fn default() -> Self {
+    Self::new()
   }
 }
