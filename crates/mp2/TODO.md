@@ -1,0 +1,18 @@
+- [ ] fix list_self
+- [ ] config introducer node
+    - [ ] seed membership list with self and introducer node if not already done
+- [ ] implement suspicion
+    - [ ] listening to gossip - 
+        - [ ] increments when suspected, 
+        - [ ] and ignores sus field otherwise
+    - [ ] properly mark dead vs suspicious in check fail
+    - [ ] retain failed entries, so FAILED can be disseminated
+    - [ ] suspicion specific merge logic
+    - [ ] send config message on
+        - [ ] drop rate
+        - [ ] suspicion enabled
+- [ ] display suspects
+- [ ] double check proper logging
+- [ ] report
+    - [ ] plots
+- [ ] write an auraful readme
