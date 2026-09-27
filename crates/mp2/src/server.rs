@@ -1,3 +1,4 @@
+use crate::increment;
 use crate::membership::MembershipListCommand;
 use crate::types::Member;
 use crate::types::health::{
@@ -82,23 +83,37 @@ impl MembershipService for MembershipServer {
           continue;
         }
       };
+      let port = node.port as u16;
+      let time = node
+        .time
+        .and_then(|ts| SystemTime::try_from(ts).ok())
+        .expect("timestamp should parse");
 
       match sus {
         crate::types::health::Status::Unspecified => tracing::error!(
           "Heard node <{}, {}, {:?}> with unspecified status",
           ip,
-          node.port,
-          node.time,
+          port,
+          time,
         ),
         crate::types::health::Status::Alive => {}
-        crate::types::health::Status::Sus => info!(
-          "Heard that node <{}, {}, {:?} is suspicious",
-          ip, node.port, node.time
-        ),
-        crate::types::health::Status::Failed => info!(
-          "Heard that node <{}, {}, {:?} has failed",
-          ip, node.port, node.time
-        ),
+        crate::types::health::Status::Sus => {
+          if ip == self.info.ip && port == self.info.port && time == self.info.timestamp {
+            let me = Member {
+              ip: ip,
+              port: port as u16,
+              timestamp: self.info.timestamp,
+            };
+            increment!(self.list, me);
+          }
+          info!(
+            "Heard that node <{}, {}, {:?} is suspicious",
+            ip, port, time
+          )
+        }
+        crate::types::health::Status::Failed => {
+          info!("Heard that node <{}, {}, {:?} has failed", ip, port, time)
+        }
       }
     }
 

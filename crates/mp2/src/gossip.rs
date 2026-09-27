@@ -37,6 +37,7 @@ macro_rules! send {
   }};
 }
 
+#[macro_export]
 macro_rules! increment {
   ($tx: expr, $member: ident) => {
     $tx
