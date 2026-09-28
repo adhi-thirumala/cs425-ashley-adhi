@@ -68,7 +68,6 @@ async fn main() -> anyhow::Result<()> {
 
   let (tx, rx) = mpsc::channel(BUF_SIZE);
   let suspicion_enabled = Arc::new(AtomicBool::new(false));
-  let mut membership_list = MembershipList::new(args.port, suspicion_enabled.clone());
   let drop_rate = Arc::new(AtomicF32::new(0.0));
 
   let sus_list = Arc::new(SusList {
@@ -82,26 +81,55 @@ async fn main() -> anyhow::Result<()> {
     sus_list.clone(),
   );
   let introducer: Machine = toml::from_str(&tokio::fs::read_to_string(args.config).await?)?;
+  let repl_tx = tx.clone();
+  let repl_port = args.port.clone();
+  let repl_suspicion_enabled = suspicion_enabled.clone();
+  let repl_drop_rate = drop_rate.clone();
+  let repl_sus_list = sus_list.clone();
+
+  std::thread::spawn(move || {
+    let rt = tokio::runtime::Builder::new_current_thread() //repl blocks us while waiting
+      .enable_all()
+      .build()
+      .unwrap();
+    rt.block_on(async {
+      command::repl(
+        repl_tx,
+        Member::me(repl_port),
+        repl_suspicion_enabled,
+        repl_drop_rate,
+        repl_sus_list,
+      )
+      .await
+      .expect("repl crashed")
+    });
+  });
 
   select! {
     // starting grpc server
-    _ = Server::builder()
+    _ = tokio::spawn(Server::builder()
       .add_service(MembershipServiceServer::new(node_service.clone()))
-      .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), args.port))) => {
+      .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), args.port)))) => {
           tracing::info!("process exited because server ended")
     }
     // starting gossip task
-    _ = gossip::gossip(tx.clone(), introducer, node_service.suspicion_enabled) => {
+    _ = tokio::spawn(gossip::gossip(tx.clone(), introducer, node_service.suspicion_enabled)) => {
           tracing::info!("process exited because gossip thread ended")
     }
     // starting membership list thread
-    _ = membership_list.start(rx, tx.clone()) => {
+    _ = tokio::spawn(async move{
+
+        let mut membership_list = MembershipList::new(args.port, suspicion_enabled.clone());
+        let _ = membership_list.start(rx, tx.clone()).await;
+    }) => {
           tracing::info!("process exited because membership list thread ended")
 
     }
+    /*
     _ = command::repl(tx.clone(), Member::me(args.port), suspicion_enabled, drop_rate, sus_list) => {
           tracing::info!("process exited because repl thread ended")
     }
+    */
   };
 
   Ok(())

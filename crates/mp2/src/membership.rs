@@ -13,8 +13,7 @@ use anyhow::Context;
 use anyhow::{Result, anyhow, bail};
 use hyper_util::rt::TokioIo;
 use prost_types::Timestamp;
-use rand::rngs::ThreadRng;
-use rand::seq::index::sample;
+use rand::seq::IteratorRandom;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{self, Sender};
 use tokio::sync::oneshot;
@@ -75,13 +74,12 @@ impl MembershipList {
     mut receiver: mpsc::Receiver<MembershipListCommand>,
     sender: mpsc::Sender<MembershipListCommand>,
   ) -> Result<()> {
-    let mut rng = rand::rng();
     loop {
       let Some(command) = receiver.recv().await else {
         continue;
       };
       match command {
-        MembershipListCommand::Merge(new_list) => self.merge(new_list, &sender)?,
+        MembershipListCommand::Merge(new_list) => self.merge(new_list, &sender).await?,
         // MembershipListCommand::Get(member, sender) => match self.get(member) {
         //   Some(health) => {
         //     sender
@@ -103,7 +101,7 @@ impl MembershipList {
             .map_err(|_| anyhow!("send failed"))?;
         }
         MembershipListCommand::Targets(sender) => sender
-          .send(self.get_targets(&mut rng))
+          .send(self.get_targets())
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
         MembershipListCommand::AliveList { sender, increment } => {
           if increment {
@@ -126,12 +124,12 @@ impl MembershipList {
     }
   }
 
-  pub fn merge(
+  pub async fn merge(
     &mut self,
     incoming: GossipRequest,
     sender: &mpsc::Sender<MembershipListCommand>,
   ) -> Result<()> {
-    incoming.nodes.into_iter().try_for_each(|node| {
+    for node in incoming.nodes {
       let sus = node.sus();
       let addr = node.addr;
       let ip = addr
@@ -152,11 +150,11 @@ impl MembershipList {
         timestamp,
       };
       if member == self.me {
-        return Ok(());
+        continue;
       }
       match self.map.get(&member) {
         Some(idx) => {
-          self.update(*idx, sus.into(), node.counter)?;
+          self.update(*idx, sus.into(), node.counter).await?;
         }
         None => {
           let health = Health {
@@ -170,8 +168,7 @@ impl MembershipList {
           self.insert(member, health, sender.clone());
         }
       }
-      Ok(())
-    })?;
+    }
     Ok(())
   }
 
@@ -245,19 +242,13 @@ impl MembershipList {
     GossipRequest { nodes }
   }
 
-  pub fn get_targets(&self, rng: &mut ThreadRng) -> Vec<Member> {
-    sample(
-      rng,
-      self
-        .arr
-        .iter()
-        .filter(|entry| entry.1.sus == Status::Alive)
-        .count(),
-      constants::FANOUT,
-    ) //don't need to make into a vec, just keep chaining since we can make it an iter for free
-    .into_iter()
-    .map(|index| self.arr[index].0)
-    .collect::<Vec<_>>()
+  pub fn get_targets(&self) -> Vec<Member> {
+    self
+      .arr
+      .iter()
+      .filter(|entry| entry.1.sus == Status::Alive)
+      .map(|entry| entry.0)
+      .sample(&mut rand::rng(), constants::FANOUT)
   }
 
   pub async fn config_targets(&self) -> Vec<MembershipServiceClient<Channel>> {
@@ -302,7 +293,7 @@ impl MembershipList {
   //   }
   // }
 
-  fn update(&mut self, idx: usize, sus: Status, counter: u64) -> Result<()> {
+  async fn update(&mut self, idx: usize, sus: Status, counter: u64) -> Result<()> {
     let suspicion = self.suspicion_enabled.load(Relaxed);
     let Some(val) = self.arr.get_mut(idx) else {
       bail!("updated index that doesn't exist");
@@ -315,7 +306,7 @@ impl MembershipList {
     {
       val.1.sus = sus;
       val.1.counter = counter;
-      val.2.blocking_send(val.1)?;
+      val.2.send(val.1).await?;
     }
     Ok(())
   }
