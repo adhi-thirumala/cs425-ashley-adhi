@@ -1,30 +1,50 @@
 #!/usr/bin/env bash
 
 if [[ $# -lt 1 ]]; then
-    echo "Not enough args; usage: ./run_mp.sh <machine_number> [port] [RUST_LOG]"
+    echo "Not enough args; usage: ./run_mp.sh <machine_number> [dgrep_port] [RUST_LOG] [dgroup_port]"
     exit 1
 fi
 
 machine="$1"
-port="${2:-8080}"
+dgrep_port="${2:-8080}"
 rust_log="${3:-}"
+dgroup_port="${4:-8081}"
+host="425-VM$machine"
+session="machine-$machine"
 
+printf -v args '%q ' "$machine" "$dgrep_port" "$rust_log" "$dgroup_port"
+ssh "$host" "bash -s -- $args" <<'REMOTE'
+machine="$1"
+dgrep_port="$2"
+rust_log="$3"
+dgroup_port="$4"
+session="machine-$machine"
+
+tmux kill-session -t "$session" 2>/dev/null || true
+pkill -x dgrep 2>/dev/null || true
+pkill -x dgroup-member 2>/dev/null || true
+sleep 0.2
+
+rust_env=""
 if [[ -n "$rust_log" ]]; then
-    remote_cmd="RUST_LOG=$(printf '%q' "$rust_log") ./dgrep serve --port $port --machine-number $machine > dgrep.log 2>&1"
-    remote_cmd_health=tmux new-session -d -s "machine-$machine" \
-  "RUST_LOG=$(printf '%q' "$rust_log") ./dgroup-member --port $port --machine-number $machine --config dgroup-member.toml" \; \
-  split-window -h "tail -f machine.$machine.log" \; \
-else
-    remote_cmd="./dgrep serve --port $port --machine-number $machine > dgrep.log 2>&1"
-    remote_cmd_health=tmux new-session -d -s "machine-$machine" \
-  "RUST_LOG=$(printf '%q' "$rust_log") ./dgroup-member --port $port --machine-number $machine --config dgroup-member.toml" \; \
-  split-window -h "tail -f machine.$machine.log" \; \
-
+    printf -v rust_env 'env RUST_LOG=%q ' "$rust_log"
 fi
 
-ssh "425-VM$machine" "$remote_cmd" &
-ssh "425-VM$machine" "$remote_cmd_health" &
-sleep 0.1   # sorry adhi
-echo -n "Machine $machine - PID: "
-ssh "425-VM$machine" "pgrep dgrep"
-echo
+printf -v member_cmd \
+    'exec %s./dgroup-member --port %q --machine-num %q --config dgroup-config.toml' \
+    "$rust_env" "$dgroup_port" "$machine"
+printf -v tail_cmd 'exec tail -F %q' "machine.$machine.log"
+printf -v dgrep_cmd \
+    'exec %s./dgrep serve --port %q --machine-number %q' \
+    "$rust_env" "$dgrep_port" "$machine"
+
+member_pane="$(tmux new-session -d -P -F '#{pane_id}' -s "$session")"
+tmux set-option -t "$session" remain-on-exit on
+tail_pane="$(tmux split-window -h -P -F '#{pane_id}' -t "$member_pane" "$tail_cmd")"
+tmux split-window -v -t "$tail_pane" "$dgrep_cmd"
+tmux send-keys -l -t "$member_pane" "$member_cmd"
+tmux send-keys -t "$member_pane" Enter
+tmux select-pane -t "$member_pane"
+REMOTE
+
+echo "Machine $machine: tmux attach -t $session"

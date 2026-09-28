@@ -1,7 +1,20 @@
 #!/usr/bin/env bash
 
-host="425-VM$1"
+if [[ $# -ne 1 ]]; then
+    echo "Usage: ./kill_vm.sh <machine_number>"
+    exit 1
+fi
 
-dgrep_pid=$(ssh $host 'dgrep_pid=$(pgrep dgrep); pkill -9 dgrep; echo "$dgrep_pid"')
+machine="$1"
+host="425-VM$machine"
+session="machine-$machine"
 
-echo "($1, $dgrep_pid)"
+stopped_pids=$(ssh "$host" "
+    pids=\"\$(pgrep -x dgrep; pgrep -x dgroup-member)\"
+    tmux kill-session -t '$session' 2>/dev/null || true
+    pkill -x dgrep 2>/dev/null || true
+    pkill -x dgroup-member 2>/dev/null || true
+    echo \"\$pids\"
+")
+
+echo "($machine, $stopped_pids)"
