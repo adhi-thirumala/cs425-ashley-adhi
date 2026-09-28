@@ -68,7 +68,6 @@ impl fmt::Display for SusList {
         value.0.port,
         Into::<DateTime<Utc>>::into(value.1)
           .format("%Y-%m-%d %H:%M:%S")
-          .to_string()
       )?)
     })?;
     Ok(())
@@ -114,7 +113,6 @@ fn list_self(_args: ArgMatches, context: &mut Context) -> ReplReturn {
     context.me.port,
     Into::<DateTime<Utc>>::into(context.me.timestamp)
       .format("%Y-%m-%d %H:%M:%S")
-      .to_string()
   )))
 }
 
@@ -123,7 +121,6 @@ fn join(_args: ArgMatches, context: &mut Context) -> ReplReturn {
     "Nodes implicitly call join on start up.  This node started at {}",
     Into::<DateTime<Utc>>::into(context.me.timestamp)
       .format("%Y-%m-%d %H:%M:%S")
-      .to_string()
   )))
 }
 
@@ -195,7 +192,7 @@ async fn config(context: &mut Context, operation: Opt) -> ReplReturn {
   while let Some(val) = handles.join_next().await {
     match val {
       Ok(Ok(summ)) => {
-        if summ.into_inner().ack == true {
+        if summ.into_inner().ack {
           yes += 1;
         }
       }

@@ -124,8 +124,7 @@ impl MembershipService for MembershipServer {
             info!("Heard that node <{}, {}, {:?} has failed", ip, port, time)
           }
         }
-      } else {
-      }
+      } 
     }
 
     self

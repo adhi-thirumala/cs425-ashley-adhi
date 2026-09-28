@@ -84,10 +84,10 @@ pub async fn check_fail(
     }
     _ = sleep(FAIL) => {
       if suspicion_enabled.load(Relaxed) {
-        tx.send(MembershipListCommand::MarkSus { member: member.clone(), health: health.clone() }).await?;
+        tx.send(MembershipListCommand::MarkSus { member: member, health: health }).await?;
         info!("Node <{}, {}, {:?} marked as suspicious", member.ip, member.port, member.timestamp);
       } else {
-        tx.send(MembershipListCommand::MarkDead { member: member.clone(), health: health.clone() }).await?;
+        tx.send(MembershipListCommand::MarkDead { member: member, health: health }).await?;
         info!("Node <{}, {}, {:?} marked as failed", member.ip, member.port, member.timestamp);
       }
 
@@ -282,7 +282,7 @@ async fn tell(uri: String, gossip_request: GossipRequest) -> anyhow::Result<()> 
       bail!(
         "failed to make connection to {} with error {}",
         endpoint.uri(),
-        e.to_string()
+        e
       );
     }
   };
@@ -293,7 +293,7 @@ async fn tell(uri: String, gossip_request: GossipRequest) -> anyhow::Result<()> 
       bail!(
         "failed to gossip to {} with error {}",
         endpoint.uri(),
-        e.to_string()
+        e
       )
     }
   };
