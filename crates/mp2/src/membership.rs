@@ -137,6 +137,9 @@ impl MembershipList {
         port,
         timestamp,
       };
+      if member == self.me {
+        return Ok(());
+      }
       match self.map.get(&member) {
         Some(idx) => {
           self.update(*idx, sus.into(), node.counter)?;
