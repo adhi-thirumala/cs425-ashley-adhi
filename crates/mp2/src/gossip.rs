@@ -130,7 +130,8 @@ pub async fn gossip(
     let targets = send!(tx, Targets);
     let suspicion = suspicion_enabled.load(Relaxed);
 
-    if suspicion {
+    // increment if suspicion is disabled (we are heartbeating)
+    if !suspicion {
       tx.send(MembershipListCommand::Increment)
         .await
         .map_err(|_| Status::internal("send failed"))?;
@@ -179,24 +180,24 @@ pub async fn gossip(
       }
     };
 
-    for node in &list.nodes {
-      let sus = node.sus();
-      let ip = match node
-        .addr
-        .clone()
-        .context("no address")
-        .and_then(IpAddr::try_from)
-      {
-        Ok(ip) => ip,
-        Err(e) => {
-          tracing::error!("could not parse address with error: {}", e.to_string());
-          continue;
-        }
-      };
+    // this block exists for logging "when a failure is detected or communicated from one machine to another"
+    // we only hear failure under suspicion, therefore:
+    if suspicion {
+      for node in &list.nodes {
+        let sus = node.sus();
+        let ip = match node
+          .addr
+          .clone()
+          .context("no address")
+          .and_then(IpAddr::try_from)
+        {
+          Ok(ip) => ip,
+          Err(e) => {
+            tracing::error!("could not parse address with error: {}", e.to_string());
+            continue;
+          }
+        };
 
-      // this block exists for logging "when a failure is detected or communicated from one machine to another"
-      // we only communicate failure under suspicion, therefore:
-      if suspicion {
         match sus {
           crate::types::health::Status::Unspecified => tracing::error!(
             "Gossiping node <{}, {}, {:?}> with unspecified status",
@@ -290,11 +291,7 @@ async fn tell(uri: String, gossip_request: GossipRequest) -> anyhow::Result<()> 
   let _ = match connection.gossip(tonic::Request::new(gossip_request)).await {
     Ok(val) => val.into_inner(),
     Err(e) => {
-      bail!(
-        "failed to gossip to {} with error {}",
-        endpoint.uri(),
-        e
-      )
+      bail!("failed to gossip to {} with error {}", endpoint.uri(), e)
     }
   };
 
