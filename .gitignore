@@ -2,5 +2,6 @@
 /mp1/logs
 /mp1/.cargo/config.toml
 /mp1/tests/*.txt
+*.log
 
 **/.DS_Store

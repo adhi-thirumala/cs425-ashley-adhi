@@ -188,11 +188,15 @@ async fn config(context: &mut Context, operation: Opt) -> ReplReturn {
   match operation {
     Opt::SuspicionEnabled(val) => Ok(Some(format!(
       "SUSPICION_ENABLED={} FOR {} NODES OUT OF {}",
-      val, yes, conn_amt
+      val,
+      yes + 1,
+      conn_amt + 1
     ))),
     Opt::DropRate(val) => Ok(Some(format!(
       "DROP_RATE={} FOR {} NODES OUT OF {}",
-      val, yes, conn_amt
+      val,
+      yes + 1,
+      conn_amt + 1
     ))),
   }
 }
