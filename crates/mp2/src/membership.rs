@@ -66,7 +66,7 @@ impl MembershipList {
       arr: Vec::new(),
       me: Member::me(port),
       counter: 0,
-      suspicion_enabled: suspicion_enabled,
+      suspicion_enabled,
     }
   }
 

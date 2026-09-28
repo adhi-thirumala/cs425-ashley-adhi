@@ -1,5 +1,6 @@
 use crate::types;
 use anyhow::{Result, anyhow};
+use append_only_vec::AppendOnlyVec;
 use local_ip_address::local_ip;
 use std::{net::IpAddr, time::SystemTime};
 
@@ -25,6 +26,10 @@ pub enum Status {
   Alive,
   Suspicious,
   Failed,
+}
+
+pub(crate) struct SusList {
+  pub list: AppendOnlyVec<(Member, SystemTime)>,
 }
 
 impl Member {

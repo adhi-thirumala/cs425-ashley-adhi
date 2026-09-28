@@ -1,12 +1,11 @@
 use crate::membership::MembershipListCommand;
-use crate::types::Member;
 use crate::types::health::{
   ControlRequest, ControlResponse, GossipRequest, GossipResponse, control_request::Opt,
   membership_service_server::MembershipService,
 };
+use crate::types::{Member, SusList};
 use anyhow::Context;
 use anyhow::Result;
-use append_only_vec::AppendOnlyVec;
 use atomic_float::AtomicF32;
 use std::net::IpAddr;
 use std::sync::atomic::Ordering::Relaxed;
@@ -16,7 +15,6 @@ use std::sync::{
 };
 use std::time::SystemTime;
 use tokio::sync::mpsc::Sender;
-use tokio::time::Instant;
 use tonic::{Request, Response, Status};
 use tracing::info;
 
@@ -26,7 +24,7 @@ pub struct MembershipServer {
   pub(crate) drop_rate: Arc<AtomicF32>,
   pub(crate) list: Sender<MembershipListCommand>,
   pub(crate) me: Member,
-  pub(crate) suspects: Arc<AppendOnlyVec<(Member, Instant)>>,
+  pub(crate) suspects: Arc<SusList>,
 }
 
 impl MembershipServer {
@@ -35,13 +33,14 @@ impl MembershipServer {
     port: u16,
     suspicion_enabled: Arc<AtomicBool>,
     drop_rate: Arc<AtomicF32>,
+    suspects: Arc<SusList>,
   ) -> Self {
     MembershipServer {
       suspicion_enabled,
       drop_rate,
       list,
       me: Member::me(port),
-      suspects: Default::default(),
+      suspects,
     }
   }
 }
@@ -112,13 +111,13 @@ impl MembershipService for MembershipServer {
               "Heard that node <{}, {}, {:?} is suspicious",
               ip, port, time
             );
-            self.suspects.push((
+            self.suspects.list.push((
               Member {
                 ip,
                 port,
                 timestamp: time,
               },
-              Instant::now(),
+              SystemTime::now(),
             ));
           }
           crate::types::health::Status::Failed => {
