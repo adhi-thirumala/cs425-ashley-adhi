@@ -5,6 +5,7 @@ mod membership;
 mod server;
 mod types;
 
+use append_only_vec::AppendOnlyVec;
 use atomic_float::AtomicF32;
 use dshared::Machine;
 use membership::MembershipList;
@@ -29,6 +30,7 @@ use types::health::membership_service_server::MembershipServiceServer;
 use clap::Parser;
 use server::MembershipServer;
 
+use crate::types::SusList;
 use crate::{constants::BUF_SIZE, types::Member};
 
 #[derive(Parser, Debug)]
@@ -68,11 +70,16 @@ async fn main() -> anyhow::Result<()> {
   let suspicion_enabled = Arc::new(AtomicBool::new(false));
   let mut membership_list = MembershipList::new(args.port, suspicion_enabled.clone());
   let drop_rate = Arc::new(AtomicF32::new(0.0));
+
+  let sus_list = Arc::new(SusList {
+    list: AppendOnlyVec::new(),
+  });
   let node_service = MembershipServer::new(
     tx.clone(),
     args.port,
     suspicion_enabled.clone(),
     drop_rate.clone(),
+    sus_list.clone(),
   );
   let introducer: Machine = toml::from_str(&tokio::fs::read_to_string(args.config).await?)?;
 
@@ -92,7 +99,7 @@ async fn main() -> anyhow::Result<()> {
           tracing::info!("process exited because membership list thread ended")
 
     }
-    _ = command::repl(tx.clone(), Member::me(args.port), suspicion_enabled, drop_rate) => {
+    _ = command::repl(tx.clone(), Member::me(args.port), suspicion_enabled, drop_rate, sus_list) => {
           tracing::info!("process exited because repl thread ended")
     }
   };

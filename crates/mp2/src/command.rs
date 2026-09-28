@@ -23,7 +23,7 @@ use crate::{
   command::CustomError::StringError,
   membership::MembershipListCommand,
   types::{
-    Member,
+    Member, SusList,
     health::{ControlRequest, control_request::Opt},
   },
 };
@@ -33,6 +33,7 @@ struct Context {
   me: Member,
   suspicion_enabled: Arc<AtomicBool>,
   drop_rate: Arc<AtomicF32>,
+  sus_members: Arc<SusList>,
 }
 
 #[derive(Debug)]
@@ -53,6 +54,24 @@ impl fmt::Display for CustomError {
       CustomError::ReplError(e) => write!(f, "REPL Error: {}", e),
       CustomError::StringError(s) => write!(f, "String Error: {}", s),
     }
+  }
+}
+
+impl fmt::Display for SusList {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    writeln!(f, "Suspicious Nodes:")?;
+    self.list.iter().try_for_each(|value| {
+      Ok(writeln!(
+        f,
+        "{}:{} at {}",
+        value.0.ip,
+        value.0.port,
+        Into::<DateTime<Utc>>::into(value.1)
+          .format("%Y-%m-%d %H:%M:%S")
+          .to_string()
+      )?)
+    })?;
+    Ok(())
   }
 }
 
@@ -84,7 +103,7 @@ async fn list_mem(_args: ArgMatches, context: &mut Context) -> ReplReturn {
       ));
     }
   };
-
+  //todo format better maybe
   Ok(Some(format!("Living nodes: {:?}", alive.nodes)))
 }
 
@@ -120,10 +139,9 @@ fn leave(_args: ArgMatches, context: &mut Context) -> ReplReturn {
   process::exit(0);
 }
 
-// TODO: wtf
 // List all processes Pi ever suspected along with the time at which Pi suspected the process (since Pi launched)
-fn display_suspects(_args: ArgMatches, _context: &mut Context) -> ReplReturn {
-  Ok(Some(format!("PID: {}", process::id())))
+fn display_suspects(_args: ArgMatches, context: &mut Context) -> ReplReturn {
+  Ok(Some(format!("{}", context.sus_members)))
 }
 
 async fn switch(args: ArgMatches, context: &mut Context) -> ReplReturn {
@@ -206,12 +224,14 @@ pub async fn repl(
   me: Member,
   suspicion_enabled: Arc<AtomicBool>,
   drop_rate: Arc<AtomicF32>,
+  sus_members: Arc<SusList>,
 ) -> Result<(), reedline_repl_rs::Error> {
   let context = Context {
     tx,
     me,
     suspicion_enabled,
     drop_rate,
+    sus_members,
   };
   let mut repl = Repl::new(context)
     .with_name("dgroup")
