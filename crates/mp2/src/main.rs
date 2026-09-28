@@ -5,20 +5,29 @@ mod membership;
 mod server;
 mod types;
 
+use atomic_float::AtomicF32;
 use membership::MembershipList;
-use std::net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4};
+use std::{
+  net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4},
+  sync::{Arc, atomic::AtomicBool},
+};
 use tokio::{
   select,
   sync::mpsc::{self},
 };
 use tonic::transport::Server;
 use tracing_subscriber::{
-  EnvFilter, fmt::{self, time::ChronoLocal}, layer::SubscriberExt, util::SubscriberInitExt,
+  EnvFilter,
+  fmt::{self, time::ChronoLocal},
+  layer::SubscriberExt,
+  util::SubscriberInitExt,
 };
 use types::health::membership_service_server::MembershipServiceServer;
 
 use clap::Parser;
 use server::MembershipServer;
+
+use crate::{constants::BUF_SIZE, types::Member};
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -31,9 +40,11 @@ struct Args {
 }
 
 fn init_logging(machine_num: u8) {
-  let file_appender = tracing_appender::rolling::never(".", format!("machine.{}.log", machine_num));
   let file_layer = fmt::layer()
-    .with_writer(file_appender)
+    .with_writer(tracing_appender::rolling::never(
+      ".",
+      format!("machine.{}.log", machine_num),
+    ))
     .with_ansi(false)
     .with_timer(ChronoLocal::rfc_3339());
 
@@ -48,29 +59,36 @@ async fn main() -> anyhow::Result<()> {
   let args: Args = Args::parse();
   init_logging(args.machine_num);
 
-  let (tx, rx) = mpsc::channel(constants::BUF_SIZE);
-  let mut membership_list = MembershipList::new();
-
-  let node_service = MembershipServer::new(tx.clone(), args.port);
-
+  let (tx, rx) = mpsc::channel(BUF_SIZE);
+  let mut membership_list = MembershipList::new(args.port);
+  let suspicion_enabled = Arc::new(AtomicBool::new(false));
+  let drop_rate = Arc::new(AtomicF32::new(0.0));
+  let node_service = MembershipServer::new(
+    tx.clone(),
+    args.port,
+    suspicion_enabled.clone(),
+    drop_rate.clone(),
+  );
   select! {
     // starting grpc server
-    res = Server::builder()
+    _ = Server::builder()
       .add_service(MembershipServiceServer::new(node_service.clone()))
-      .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), node_service.info.port))) => {
+      .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), args.port))) => {
+          tracing::info!("process exited because server ended")
     }
     // starting gossip task
-    _ = gossip::gossip(tx.clone(), node_service.info) => {
-
+    _ = gossip::gossip(tx.clone()) => {
+          tracing::info!("process exited because gossip thread ended")
     }
     // starting membership list thread
-    res = membership_list.start(rx, tx.clone()) => {
+    _ = membership_list.start(rx, tx.clone()) => {
+          tracing::info!("process exited because membership list thread ended")
 
     }
 
     // starting the repl
-    res = command::repl(tx.clone(), node_service) => {
-
+    _ = command::repl(tx.clone(), Member::me(args.port), suspicion_enabled, drop_rate) => {
+          tracing::info!("process exited because repl thread ended")
     }
   }
 

@@ -1,8 +1,8 @@
 use std::error::Error;
 use std::net::IpAddr;
 
-use crate::membership::MembershipListCommand;
 use crate::constants::{CLEANUP, FAIL, GOSSIP};
+use crate::membership::MembershipListCommand;
 use crate::types::health::GossipRequest;
 use crate::types::health::membership_service_client::MembershipServiceClient;
 use crate::types::{Health, Member};
@@ -30,7 +30,11 @@ macro_rules! send {
     match receive.await {
       Ok(val) => val,
       Err(e) => {
-        tracing::error!("failed to process {} with error: {}", stringify!($command), e.to_string());
+        tracing::error!(
+          "failed to process {} with error: {}",
+          stringify!($command),
+          e.to_string()
+        );
         continue;
       }
     }
@@ -106,7 +110,7 @@ pub async fn check_fail(
   }
 }
 
-pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basic! */) {
+pub async fn gossip(tx: Sender<MembershipListCommand>) {
   let mut interval = tokio::time::interval(GOSSIP);
   interval.tick().await; // "The first tick completes immediately"
   interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -115,23 +119,42 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basi
 
     // connect to b random targets
     let targets = send!(tx, Targets);
-    match increment!(tx, me) {
-      Ok(_) => {}
-      Err(e) => tracing::error!("increment error: {}", e.to_string()),
+    let alive_list = {
+      let (sender, receive) = oneshot::channel();
+      if let Err(e) = tx
+        .send(MembershipListCommand::AliveList {
+          sender,
+          increment: true,
+        })
+        .await
+      {
+        tracing::error!("failed to send command with error: {}", e.to_string());
+        continue;
+      }
+      match receive.await {
+        Ok(val) => val,
+        Err(e) => {
+          tracing::error!(
+            "failed to process {} with error: {}",
+            stringify!(AliveList),
+            e.to_string()
+          );
+          continue;
+        }
+      }
     };
-    let alive_list = send!(tx, AliveList);
 
     for node in &alive_list.nodes {
       let sus = node.sus();
       let ip = match node
         .addr
         .clone()
-        .context("no address") 
-        .and_then(IpAddr::try_from) 
+        .context("no address")
+        .and_then(IpAddr::try_from)
       {
-        Ok(ip) => ip, 
-        Err(e)=> {
-          tracing::error!("could not parse address with error: {}", e.to_string()); 
+        Ok(ip) => ip,
+        Err(e) => {
+          tracing::error!("could not parse address with error: {}", e.to_string());
           continue;
         }
       };
@@ -153,7 +176,6 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basi
           ip, node.port, node.time
         ),
       }
-
     }
 
     let mut handles = targets
