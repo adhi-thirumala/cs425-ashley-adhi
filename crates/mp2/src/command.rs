@@ -73,8 +73,8 @@ async fn list_mem(_args: ArgMatches, context: &mut Context) -> ReplReturn {
   Ok(Some(format!("Living nodes: {:?}", alive.nodes)))
 }
 
-fn list_self(_args: ArgMatches, _context: &mut Context) -> ReplReturn {
-  Ok(Some(format!("PID: {}", process::id())))
+fn list_self(_args: ArgMatches, context: &mut Context) -> ReplReturn {
+  Ok(Some(format!("ip: {}, port: {}, timestamp: {:?}", context.me.ip, context.me.port, context.me.timestamp)))
 }
 
 fn join(_args: ArgMatches, context: &mut Context) -> ReplReturn {

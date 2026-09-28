@@ -1,4 +1,4 @@
-- [ ] fix list_self
+- [x] fix list_self
 - [ ] config introducer node
     - [ ] seed membership list with self and introducer node if not already done
 - [ ] implement suspicion
