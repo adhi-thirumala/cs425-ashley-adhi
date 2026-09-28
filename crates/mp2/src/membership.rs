@@ -168,7 +168,7 @@ impl MembershipList {
             "Node <{}, {}, {:?}> has joined",
             member.ip, member.port, member.timestamp
           );
-          if health.sus != Status::Suspicious {
+          if health.sus == Status::Suspicious {
             self.suspects.list.push((member, SystemTime::now()));
           }
           self.insert(member, health, sender.clone());
@@ -198,7 +198,7 @@ impl MembershipList {
       return;
     };
     if health.counter >= val.1.counter {
-      if val.1.sus == Status::Suspicious {
+      if val.1.sus != Status::Suspicious {
         self.suspects.list.push((val.0, SystemTime::now()));
       }
       val.1.sus = Status::Suspicious;
