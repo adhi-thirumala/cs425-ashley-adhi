@@ -1,10 +1,10 @@
 use std::error::Error;
 use std::net::IpAddr;
 
-use crate::constants::{CLEANUP, FAIL, GOSSIP};
+use crate::constants::{FAIL, GOSSIP, TIMEOUT};
 use crate::membership::MembershipListCommand;
+use crate::types::health::GossipRequest;
 use crate::types::health::membership_service_client::MembershipServiceClient;
-use crate::types::health::{GossipRequest};
 use crate::types::{Health, Member};
 use anyhow::{Context, Result, bail};
 use dshared::{MAX_MESSAGE_SIZE, Machine};
@@ -40,15 +40,6 @@ macro_rules! send {
       }
     }
   }};
-}
-
-#[macro_export]
-macro_rules! increment {
-  ($tx: expr, $member: ident) => {
-    $tx
-      .send(MembershipListCommand::Inc { member: $member })
-      .await
-  };
 }
 
 macro_rules! delete {
@@ -93,7 +84,7 @@ pub async fn check_fail(
           new_health = health_update.recv() => {
             health = new_health.context("closed membership list channel")?;
           }
-          _ = sleep(CLEANUP) => {
+          _ = sleep(TIMEOUT) => {
               // the checking of the delete return value solves the race condition of
               // 1. cleanup timer goes off
               // 2. new gossip comes in that revives the node
@@ -112,7 +103,7 @@ pub async fn check_fail(
   }
 }
 
-pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member, introducer: Machine) {
+pub async fn gossip(tx: Sender<MembershipListCommand>, introducer: Machine) {
   contact_introducer(tx.clone(), introducer).await;
   let mut interval = tokio::time::interval(GOSSIP);
   interval.tick().await; // "The first tick completes immediately"
@@ -125,12 +116,31 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member, introducer: M
 
     // should only increment if suspicion_enabled=false OR suspected
     // if asdf {
-    match increment!(tx, me) {
-      Ok(_) => {}
-      Err(e) => tracing::error!("increment error: {}", e.to_string()),
-    };
     // }
-    let alive_list = send!(tx, AliveList);
+    let alive_list = {
+      let (sender, receive) = oneshot::channel();
+      if let Err(e) = tx
+        .send(MembershipListCommand::AliveList {
+          sender,
+          increment: true,
+        })
+        .await
+      {
+        tracing::error!("failed to send command with error: {}", e.to_string());
+        continue;
+      }
+      match receive.await {
+        Ok(val) => val,
+        Err(e) => {
+          tracing::error!(
+            "failed to process {} with error: {}",
+            stringify!(AliveList),
+            e.to_string()
+          );
+          continue;
+        }
+      }
+    };
 
     for node in &alive_list.nodes {
       let sus = node.sus();
@@ -204,7 +214,13 @@ async fn contact_introducer(tx: Sender<MembershipListCommand>, introducer: Machi
   let introducer_ip = lookup_ip.iter().next().expect("the iter works");
   let introducer_port = introducer.port;
   let (sender, receive) = oneshot::channel();
-  if let Err(e) = tx.send(MembershipListCommand::AliveList(sender)).await {
+  if let Err(e) = tx
+    .send(MembershipListCommand::AliveList {
+      sender,
+      increment: false,
+    })
+    .await
+  {
     tracing::error!("failed to send command with error: {}", e.to_string());
   };
   let me_list = receive.await.expect("we can get a list of just ourselves");

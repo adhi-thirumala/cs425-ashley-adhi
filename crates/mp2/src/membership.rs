@@ -1,25 +1,35 @@
 use std::collections::HashMap;
+use std::net::SocketAddr;
 
 use crate::constants;
 use crate::gossip::check_fail;
+use crate::types::health::membership_service_client::MembershipServiceClient;
+use crate::types::health::{GossipRequest, Node};
 use crate::types::{Health, Member, Status, health};
 use anyhow::Context;
 use anyhow::{Result, anyhow, bail};
+use hyper_util::rt::TokioIo;
 use prost_types::Timestamp;
 use rand::rngs::ThreadRng;
 use rand::seq::index::sample;
+use tokio::net::TcpStream;
 use tokio::sync::mpsc::{self, Sender};
 use tokio::sync::oneshot;
+use tokio::task::JoinSet;
+use tonic::transport::{Channel, Endpoint};
+use tower::service_fn;
 use tracing::info;
 
 /// bespoke data structure nonsense
 pub struct MembershipList {
   map: HashMap<Member, usize>,
   arr: Vec<(Member, Health, Sender<Health>)>,
+  me: Member,
+  counter: u64,
 }
 
 pub enum MembershipListCommand {
-  Merge(health::GossipRequest),
+  Merge(GossipRequest),
   // Get(Member, oneshot::Sender<Option<Health>>),
   MarkDead {
     member: Member,
@@ -31,18 +41,22 @@ pub enum MembershipListCommand {
     success: oneshot::Sender<bool>,
   },
   Targets(oneshot::Sender<Vec<Member>>),
-  AliveList(oneshot::Sender<health::GossipRequest>),
-  Inc {
-    member: Member,
+  AliveList {
+    sender: oneshot::Sender<GossipRequest>,
+    increment: bool,
   },
+  ConfigList(oneshot::Sender<Vec<MembershipServiceClient<Channel>>>),
+  Increment,
   Switch(bool),
 }
 
 impl MembershipList {
-  pub fn new() -> Self {
+  pub fn new(port: u16) -> Self {
     Self {
       map: HashMap::new(),
       arr: Vec::new(),
+      me: Member::me(port),
+      counter: 0,
     }
   }
 
@@ -81,10 +95,18 @@ impl MembershipList {
         MembershipListCommand::Targets(sender) => sender
           .send(self.get_targets(&mut rng))
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
-        MembershipListCommand::AliveList(sender) => sender
-          .send(self.alive_list())
+        MembershipListCommand::AliveList { sender, increment } => {
+          if increment {
+            self.increment();
+          }
+          sender
+            .send(self.alive_list())
+            .map_err(|_| anyhow!("failed to send back to request caller"))?
+        }
+        MembershipListCommand::ConfigList(sender) => sender
+          .send(self.config_targets().await)
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
-        MembershipListCommand::Inc { member } => self.increment(member),
+        MembershipListCommand::Increment => self.increment(),
         MembershipListCommand::Switch(suspicion_enabled) => self.switch(suspicion_enabled),
       };
     }
@@ -92,7 +114,7 @@ impl MembershipList {
 
   pub fn merge(
     &mut self,
-    incoming: health::GossipRequest,
+    incoming: GossipRequest,
     sender: &mpsc::Sender<MembershipListCommand>,
   ) -> Result<()> {
     incoming.nodes.into_iter().try_for_each(|node| {
@@ -120,7 +142,6 @@ impl MembershipList {
           self.update(*idx, sus.into(), node.counter)?;
         }
         None => {
-          let (tx, rx) = mpsc::channel(32);
           let health = Health {
             sus: sus.into(),
             counter: node.counter,
@@ -129,9 +150,7 @@ impl MembershipList {
             "Node <{}, {}, {:?}> has joined",
             member.ip, member.port, member.timestamp
           );
-          self.insert(member, health, tx.clone());
-          let sender = sender.clone();
-          tokio::spawn(async move { check_fail(member, health, sender, rx).await });
+          self.insert(member, health, sender.clone());
         }
       }
       Ok(())
@@ -151,10 +170,10 @@ impl MembershipList {
     }
   }
 
-  pub fn alive_list(&self) -> health::GossipRequest {
-    let mut nodes: Vec<health::Node> = Vec::new();
+  pub fn alive_list(&self) -> GossipRequest {
+    let mut nodes: Vec<Node> = Vec::new();
     self.arr.iter().for_each(|val| {
-      nodes.push(health::Node {
+      nodes.push(Node {
         time: Some(Timestamp::from(val.0.timestamp)),
         port: val.0.port.into(),
         sus: health::Status::from(val.1.sus).into(),
@@ -162,8 +181,15 @@ impl MembershipList {
         addr: Some(val.0.ip.into()),
       });
     });
-
-    health::GossipRequest { nodes }
+    //push self
+    nodes.push(Node {
+      time: Some(Timestamp::from(self.me.timestamp)),
+      port: self.me.port.into(),
+      sus: health::Status::Alive.into(),
+      counter: self.counter,
+      addr: Some(self.me.ip.into()),
+    });
+    GossipRequest { nodes }
   }
 
   pub fn get_targets(&self, rng: &mut ThreadRng) -> Vec<Member> {
@@ -181,14 +207,39 @@ impl MembershipList {
     .collect::<Vec<_>>()
   }
 
-  pub fn increment(&mut self, member: Member) {
-    let Some(idx) = self.map.get(&member) else {
-      return;
-    };
-    let Some(val) = self.arr.get_mut(*idx) else {
-      return;
-    };
-    val.1.counter += 1; // if a u64 counter increases every 300ns, it takes ~175,000 years to overflow
+  pub async fn config_targets(&self) -> Vec<MembershipServiceClient<Channel>> {
+    let mut set = self
+      .arr
+      .iter()
+      .filter(|item| item.1.sus == Status::Alive)
+      .map(|item| {
+        let addr = SocketAddr::new(item.0.ip, item.0.port);
+
+        async move {
+          Ok::<_, tonic::transport::Error>(MembershipServiceClient::new(
+            Endpoint::from_static("http://csl.ing")
+              .connect_with_connector(service_fn(move |_| async move {
+                let stream = TcpStream::connect(addr).await?;
+                Ok::<_, std::io::Error>(TokioIo::new(stream))
+              }))
+              .await?,
+          ))
+        }
+      })
+      .collect::<JoinSet<_>>();
+    let mut conns = Vec::new();
+    while let Some(conn) = set.join_next().await {
+      match conn {
+        Ok(Ok(conn)) => conns.push(conn),
+        Ok(Err(e)) => tracing::error!("connection fail {}", e.to_string()),
+        Err(e) => tracing::error!("join error??: {}", e.to_string()),
+      }
+    }
+    conns
+  }
+
+  pub fn increment(&mut self) {
+    self.counter += 1;
   }
 
   // fn get(&mut self, member: Member) -> Option<Health> {
@@ -210,9 +261,17 @@ impl MembershipList {
     Ok(())
   }
 
-  fn insert(&mut self, member: Member, health: Health, sender: Sender<Health>) {
+  fn insert(
+    &mut self,
+    member: Member,
+    health: Health,
+    sender: mpsc::Sender<MembershipListCommand>,
+  ) {
     self.map.insert(member, self.arr.len());
-    self.arr.push((member, health, sender));
+    let (tx, rx) = mpsc::channel(4);
+    let sender = sender.clone();
+    tokio::spawn(async move { check_fail(member, health, sender, rx).await });
+    self.arr.push((member, health, tx));
   }
 
   fn delete(&mut self, member: Member, health: Health) -> bool {
@@ -255,11 +314,5 @@ impl MembershipList {
         entry.1.sus = status;
       }
     }
-  }
-}
-
-impl Default for MembershipList {
-  fn default() -> Self {
-    Self::new()
   }
 }

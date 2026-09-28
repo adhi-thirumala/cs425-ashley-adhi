@@ -1,4 +1,3 @@
-use crate::increment;
 use crate::membership::MembershipListCommand;
 use crate::types::Member;
 use crate::types::health::{
@@ -7,44 +6,43 @@ use crate::types::health::{
 };
 use anyhow::Context;
 use anyhow::Result;
+use append_only_vec::AppendOnlyVec;
 use atomic_float::AtomicF32;
-use std::net::{IpAddr, UdpSocket};
+use std::net::IpAddr;
 use std::sync::{
   Arc,
   atomic::{AtomicBool, Ordering},
 };
 use std::time::SystemTime;
 use tokio::sync::mpsc::Sender;
+use tokio::time::Instant;
 use tonic::{Request, Response, Status};
 use tracing::info;
 
 #[derive(Clone)]
 pub struct MembershipServer {
-  pub(crate) info: Member,
   pub(crate) suspicion_enabled: Arc<AtomicBool>,
   pub(crate) drop_rate: Arc<AtomicF32>,
   pub(crate) list: Sender<MembershipListCommand>,
+  pub(crate) me: Member,
+  pub(crate) suspects: Arc<AppendOnlyVec<(Member, Instant)>>,
 }
 
 impl MembershipServer {
-  pub fn new(list: Sender<MembershipListCommand>, port: u16) -> Self {
+  pub fn new(
+    list: Sender<MembershipListCommand>,
+    port: u16,
+    suspicion_enabled: Arc<AtomicBool>,
+    drop_rate: Arc<AtomicF32>,
+  ) -> Self {
     MembershipServer {
-      info: Member {
-        ip: get_local_ip().expect("can determine local ip"),
-        port: port,
-        timestamp: SystemTime::now(),
-      },
-      suspicion_enabled: Arc::new(false.into()),
-      drop_rate: Arc::new(0.0.into()),
+      suspicion_enabled,
+      drop_rate,
       list,
+      me: Member::me(port),
+      suspects: Default::default(),
     }
   }
-}
-
-fn get_local_ip() -> Option<std::net::IpAddr> {
-  let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-  socket.connect("8.8.8.8:80").ok()?;
-  socket.local_addr().ok().map(|addr| addr.ip())
 }
 
 // listens for gossip and control messages and acts accordingly
@@ -98,18 +96,25 @@ impl MembershipService for MembershipServer {
         ),
         crate::types::health::Status::Alive => {}
         crate::types::health::Status::Sus => {
-          if ip == self.info.ip && port == self.info.port && time == self.info.timestamp {
-            let me = Member {
-              ip: ip,
-              port: port as u16,
-              timestamp: self.info.timestamp,
-            };
-            let _ = increment!(self.list, me);
+          if ip == self.me.ip && port == self.me.port && time == self.me.timestamp {
+            self
+              .list
+              .send(MembershipListCommand::Increment)
+              .await
+              .map_err(|_| Status::internal("send failed"))?;
           }
           info!(
             "Heard that node <{}, {}, {:?} is suspicious",
             ip, port, time
-          )
+          );
+          self.suspects.push((
+            Member {
+              ip,
+              port,
+              timestamp: time,
+            },
+            Instant::now(),
+          ));
         }
         crate::types::health::Status::Failed => {
           info!("Heard that node <{}, {}, {:?} has failed", ip, port, time)
