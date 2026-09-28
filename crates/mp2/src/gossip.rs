@@ -84,10 +84,10 @@ pub async fn check_fail(
     }
     _ = sleep(FAIL) => {
       if suspicion_enabled.load(Relaxed) {
-        tx.send(MembershipListCommand::MarkSus { member: member, health: health }).await?;
+        tx.send(MembershipListCommand::MarkSus { member, health }).await?;
         info!("Node <{}, {}, {:?} marked as suspicious", member.ip, member.port, member.timestamp);
       } else {
-        tx.send(MembershipListCommand::MarkDead { member: member, health: health }).await?;
+        tx.send(MembershipListCommand::MarkDead { member, health }).await?;
         info!("Node <{}, {}, {:?} marked as failed", member.ip, member.port, member.timestamp);
       }
 
