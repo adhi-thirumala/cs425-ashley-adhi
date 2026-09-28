@@ -38,12 +38,9 @@ printf -v dgrep_cmd \
     'exec %s./dgrep serve --port %q --machine-number %q' \
     "$rust_env" "$dgrep_port" "$machine"
 
-member_pane="$(tmux new-session -d -P -F '#{pane_id}' -s "$session")"
-tmux set-option -t "$session" remain-on-exit on
+member_pane="$(tmux new-session -d -P -F '#{pane_id}' -s "$session" "$member_cmd")"
 tail_pane="$(tmux split-window -h -P -F '#{pane_id}' -t "$member_pane" "$tail_cmd")"
 tmux split-window -v -t "$tail_pane" "$dgrep_cmd"
-tmux send-keys -l -t "$member_pane" "$member_cmd"
-tmux send-keys -t "$member_pane" Enter
 tmux select-pane -t "$member_pane"
 REMOTE
 

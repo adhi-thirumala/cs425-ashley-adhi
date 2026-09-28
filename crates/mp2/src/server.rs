@@ -52,6 +52,7 @@ impl MembershipService for MembershipServer {
     &self,
     request: Request<GossipRequest>,
   ) -> Result<Response<GossipResponse>, Status> {
+    info!("incoming new gossip req");
     let gamble: f32 = rand::random(); //default is [0..1)
 
     //relaxed because we really don't care since its a config and itll resolve itself anyways and we

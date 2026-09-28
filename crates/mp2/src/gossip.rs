@@ -121,12 +121,15 @@ pub async fn gossip(
   introducer: Machine,
   suspicion_enabled: Arc<AtomicBool>,
 ) -> Result<()> {
+  info!("contacting introducer");
   contact_introducer(tx.clone(), introducer).await;
   let mut interval = tokio::time::interval(GOSSIP);
   interval.tick().await; // "The first tick completes immediately"
   interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+  tracing::info!("starting gossip loop");
   loop {
     interval.tick().await;
+    tracing::info!("started new gossip round");
     let targets = send!(tx, Targets);
     let suspicion = suspicion_enabled.load(Relaxed);
 
@@ -221,6 +224,7 @@ pub async fn gossip(
     let mut handles = targets
       .into_iter()
       .map(|member| {
+        tracing::info!("sent gossip message to {}:{}", member.ip, member.port);
         tell(
           format!("http://{}:{}", member.ip, member.port),
           list.clone(),

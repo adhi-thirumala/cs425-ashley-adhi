@@ -66,8 +66,7 @@ impl fmt::Display for SusList {
         "{}:{} at {}",
         value.0.ip,
         value.0.port,
-        Into::<DateTime<Utc>>::into(value.1)
-          .format("%Y-%m-%d %H:%M:%S")
+        Into::<DateTime<Utc>>::into(value.1).format("%Y-%m-%d %H:%M:%S")
       )?)
     })?;
     Ok(())
@@ -111,16 +110,14 @@ fn list_self(_args: ArgMatches, context: &mut Context) -> ReplReturn {
     "{}:{} joined at {}",
     context.me.ip,
     context.me.port,
-    Into::<DateTime<Utc>>::into(context.me.timestamp)
-      .format("%Y-%m-%d %H:%M:%S")
+    Into::<DateTime<Utc>>::into(context.me.timestamp).format("%Y-%m-%d %H:%M:%S")
   )))
 }
 
 fn join(_args: ArgMatches, context: &mut Context) -> ReplReturn {
   Ok(Some(format!(
     "Nodes implicitly call join on start up.  This node started at {}",
-    Into::<DateTime<Utc>>::into(context.me.timestamp)
-      .format("%Y-%m-%d %H:%M:%S")
+    Into::<DateTime<Utc>>::into(context.me.timestamp).format("%Y-%m-%d %H:%M:%S")
   )))
 }
 
@@ -247,7 +244,7 @@ pub async fn repl(
     )
     .with_command(Command::new("display_protocol"), display_protocol)
     .with_command_async(
-      Command::new("set_drop_rate").arg(Arg::new("bool").required(true)),
+      Command::new("set_drop_rate").arg(Arg::new("rate").required(true)),
       |args, context| Box::pin(set_drop_rate(args, context)),
     );
 
