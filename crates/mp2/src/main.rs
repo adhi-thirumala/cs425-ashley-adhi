@@ -6,7 +6,9 @@ mod server;
 mod types;
 
 use atomic_float::AtomicF32;
+use dshared::Machine;
 use membership::MembershipList;
+use std::path::PathBuf;
 use std::{
   net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4},
   sync::{Arc, atomic::AtomicBool},
@@ -37,6 +39,9 @@ struct Args {
 
   #[arg(short, long)]
   machine_num: u8,
+
+  #[arg(short, long)]
+  config: PathBuf,
 }
 
 fn init_logging(machine_num: u8) {
@@ -69,6 +74,8 @@ async fn main() -> anyhow::Result<()> {
     suspicion_enabled.clone(),
     drop_rate.clone(),
   );
+  let introducer: Machine = toml::from_str(&tokio::fs::read_to_string(args.config).await?)?;
+
   select! {
     // starting grpc server
     _ = Server::builder()
@@ -77,7 +84,7 @@ async fn main() -> anyhow::Result<()> {
           tracing::info!("process exited because server ended")
     }
     // starting gossip task
-    _ = gossip::gossip(tx.clone()) => {
+    _ = gossip::gossip(tx.clone(), introducer) => {
           tracing::info!("process exited because gossip thread ended")
     }
     // starting membership list thread
@@ -85,12 +92,10 @@ async fn main() -> anyhow::Result<()> {
           tracing::info!("process exited because membership list thread ended")
 
     }
-
-    // starting the repl
     _ = command::repl(tx.clone(), Member::me(args.port), suspicion_enabled, drop_rate) => {
           tracing::info!("process exited because repl thread ended")
     }
-  }
+  };
 
   Ok(())
 }

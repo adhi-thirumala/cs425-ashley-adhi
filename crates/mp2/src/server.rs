@@ -6,14 +6,16 @@ use crate::types::health::{
 };
 use anyhow::Context;
 use anyhow::Result;
+use append_only_vec::AppendOnlyVec;
 use atomic_float::AtomicF32;
-use std::net::{IpAddr, UdpSocket};
+use std::net::IpAddr;
 use std::sync::{
   Arc,
   atomic::{AtomicBool, Ordering},
 };
 use std::time::SystemTime;
 use tokio::sync::mpsc::Sender;
+use tokio::time::Instant;
 use tonic::{Request, Response, Status};
 use tracing::info;
 
@@ -22,6 +24,8 @@ pub struct MembershipServer {
   pub(crate) suspicion_enabled: Arc<AtomicBool>,
   pub(crate) drop_rate: Arc<AtomicF32>,
   pub(crate) list: Sender<MembershipListCommand>,
+  pub(crate) me: Member,
+  pub(crate) suspects: Arc<AppendOnlyVec<(Member, Instant)>>,
 }
 
 impl MembershipServer {
@@ -35,6 +39,8 @@ impl MembershipServer {
       suspicion_enabled,
       drop_rate,
       list,
+      me: Member::me(port),
+      suspects: Default::default(),
     }
   }
 }
@@ -75,23 +81,44 @@ impl MembershipService for MembershipServer {
           continue;
         }
       };
+      let port = node.port as u16;
+      let time = node
+        .time
+        .and_then(|ts| SystemTime::try_from(ts).ok())
+        .expect("timestamp should parse");
 
       match sus {
         crate::types::health::Status::Unspecified => tracing::error!(
           "Heard node <{}, {}, {:?}> with unspecified status",
           ip,
-          node.port,
-          node.time,
+          port,
+          time,
         ),
         crate::types::health::Status::Alive => {}
-        crate::types::health::Status::Sus => info!(
-          "Heard that node <{}, {}, {:?} is suspicious",
-          ip, node.port, node.time
-        ),
-        crate::types::health::Status::Failed => info!(
-          "Heard that node <{}, {}, {:?} has failed",
-          ip, node.port, node.time
-        ),
+        crate::types::health::Status::Sus => {
+          if ip == self.me.ip && port == self.me.port && time == self.me.timestamp {
+            self
+              .list
+              .send(MembershipListCommand::Increment)
+              .await
+              .map_err(|_| Status::internal("send failed"))?;
+          }
+          info!(
+            "Heard that node <{}, {}, {:?} is suspicious",
+            ip, port, time
+          );
+          self.suspects.push((
+            Member {
+              ip,
+              port,
+              timestamp: time,
+            },
+            Instant::now(),
+          ));
+        }
+        crate::types::health::Status::Failed => {
+          info!("Heard that node <{}, {}, {:?} has failed", ip, port, time)
+        }
       }
     }
 

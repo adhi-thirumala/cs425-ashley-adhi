@@ -46,6 +46,7 @@ pub enum MembershipListCommand {
     increment: bool,
   },
   ConfigList(oneshot::Sender<Vec<MembershipServiceClient<Channel>>>),
+  Increment,
 }
 
 impl MembershipList {
@@ -104,6 +105,7 @@ impl MembershipList {
         MembershipListCommand::ConfigList(sender) => sender
           .send(self.config_targets().await)
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
+        MembershipListCommand::Increment => self.increment(),
       };
     }
   }

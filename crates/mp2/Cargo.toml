@@ -27,6 +27,7 @@ rand.workspace = true
 local-ip-address.workspace = true
 reedline-repl-rs = { version = "1.3.0", features = ["async"] }
 tracing-appender = "0.2.5"
+toml.workspace = true
 
 [build-dependencies]
 tonic-prost-build.workspace = true

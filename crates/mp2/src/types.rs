@@ -37,15 +37,6 @@ impl Member {
   }
 }
 
-impl Health {
-  pub fn new() -> Self {
-    Self {
-      sus: Status::Alive,
-      counter: 1,
-    }
-  }
-}
-
 impl From<health::Status> for Status {
   fn from(value: health::Status) -> Self {
     match value {
