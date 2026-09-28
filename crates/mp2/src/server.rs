@@ -150,7 +150,6 @@ impl MembershipService for MembershipServer {
           .send(MembershipListCommand::Switch(sus))
           .await
           .expect("switch works");
-        self.suspicion_enabled.store(sus, Ordering::Relaxed)
       }
       None => (),
     };

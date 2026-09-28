@@ -144,7 +144,11 @@ async fn switch(args: ArgMatches, context: &mut Context) -> ReplReturn {
     .ok_or_else(|| CustomError::StringError("enter a bool".to_string()))?
     .parse()
     .map_err(|_| CustomError::StringError("could not parse to bool".to_string()))?;
-  context.suspicion_enabled.store(sus, Ordering::Relaxed);
+  context
+    .tx
+    .send(MembershipListCommand::Switch(sus))
+    .await
+    .map_err(|_| CustomError::StringError("send failure".to_string()))?;
   config(context, Opt::SuspicionEnabled(sus)).await
 }
 

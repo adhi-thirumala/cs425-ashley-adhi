@@ -300,7 +300,7 @@ impl MembershipList {
     };
     if (!suspicion && counter > val.1.counter)
       || (suspicion
-        && ((sus == Status::Failed)
+        && (((sus == Status::Failed) && counter >= val.1.counter)
           || (counter == val.1.counter && sus == Status::Suspicious)
           || (counter > val.1.counter)))
     {
@@ -362,10 +362,10 @@ impl MembershipList {
     };
 
     for entry in self.arr.iter_mut() {
-      entry.1.counter = 0; // does this actually update?
       if entry.1.sus == not_status {
         entry.1.sus = status;
       }
     }
+    self.suspicion_enabled.store(suspicion_enabled, Relaxed);
   }
 }
