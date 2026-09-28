@@ -13,7 +13,10 @@ use tokio::{
 };
 use tonic::transport::Server;
 use tracing_subscriber::{
-  EnvFilter, fmt::{self, time::ChronoLocal}, layer::SubscriberExt, util::SubscriberInitExt,
+  EnvFilter,
+  fmt::{self, time::ChronoLocal},
+  layer::SubscriberExt,
+  util::SubscriberInitExt,
 };
 use types::health::membership_service_server::MembershipServiceServer;
 
@@ -69,7 +72,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // starting the repl
-    res = command::repl(tx.clone(), node_service) => {
+    res = command::repl(tx.clone(), node_service.info, node_service.suspicion_enabled, node_service.drop_rate) => {
 
     }
   }

@@ -116,10 +116,14 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basi
 
     // connect to b random targets
     let targets = send!(tx, Targets);
+
+    // should only increment if suspicion_enabled=false OR suspected
+    // if asdf {
     match increment!(tx, me) {
       Ok(_) => {}
       Err(e) => tracing::error!("increment error: {}", e.to_string()),
     };
+  // }
     let alive_list = send!(tx, AliveList);
 
     for node in &alive_list.nodes {
@@ -137,23 +141,29 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basi
         }
       };
 
-      match sus {
-        crate::types::health::Status::Unspecified => tracing::error!(
-          "Gossiping node <{}, {}, {:?}> with unspecified status",
-          ip,
-          node.port,
-          node.time,
-        ),
-        crate::types::health::Status::Alive => {}
-        crate::types::health::Status::Sus => info!(
-          "Gossiping that node <{}, {}, {:?} is suspicious",
-          ip, node.port, node.time
-        ),
-        crate::types::health::Status::Failed => info!(
-          "Gossiping that node <{}, {}, {:?} has failed",
-          ip, node.port, node.time
-        ),
-      }
+      // TODO: once adhi pushes his changes
+      // this block exists for logging "when a failure is detected or communicated from one machine to another"
+      // we only communicate failure under suspicion, therefore:
+      // if suspicion_enabled {
+        match sus {
+          crate::types::health::Status::Unspecified => tracing::error!(
+            "Gossiping node <{}, {}, {:?}> with unspecified status",
+            ip,
+            node.port,
+            node.time,
+          ),
+          crate::types::health::Status::Alive => {}
+          crate::types::health::Status::Sus => info!(
+            "Gossiping that node <{}, {}, {:?} is suspicious",
+            ip, node.port, node.time
+          ),
+          crate::types::health::Status::Failed => info!(
+            "Gossiping that node <{}, {}, {:?} has failed",
+            ip, node.port, node.time
+          ),
+        }
+      // }
+      
 
     }
 

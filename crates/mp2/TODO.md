@@ -4,7 +4,7 @@
 - [ ] implement suspicion
     - [ ] listening to gossip - 
         - [ ] increments when suspected, 
-        - [ ] and ignores sus field otherwise
+        - [x] and ignores sus field otherwise
     - [ ] properly mark dead vs suspicious in check fail
     - [ ] retain failed entries, so FAILED can be disseminated
     - [ ] suspicion specific merge logic
