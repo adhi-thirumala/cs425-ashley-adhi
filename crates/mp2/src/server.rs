@@ -9,6 +9,7 @@ use anyhow::Result;
 use append_only_vec::AppendOnlyVec;
 use atomic_float::AtomicF32;
 use std::net::IpAddr;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{
   Arc,
   atomic::{AtomicBool, Ordering},
@@ -87,38 +88,44 @@ impl MembershipService for MembershipServer {
         .and_then(|ts| SystemTime::try_from(ts).ok())
         .expect("timestamp should parse");
 
-      match sus {
-        crate::types::health::Status::Unspecified => tracing::error!(
-          "Heard node <{}, {}, {:?}> with unspecified status",
-          ip,
-          port,
-          time,
-        ),
-        crate::types::health::Status::Alive => {}
-        crate::types::health::Status::Sus => {
-          if ip == self.me.ip && port == self.me.port && time == self.me.timestamp {
-            self
-              .list
-              .send(MembershipListCommand::Increment)
-              .await
-              .map_err(|_| Status::internal("send failed"))?;
+      // this block exists for logging "when a failure is detected or communicated from one machine to another"
+      // we only communicate failure under suspicion, therefore:
+      if self.suspicion_enabled.load(Relaxed) {
+        match sus {
+          crate::types::health::Status::Unspecified => tracing::error!(
+            "Heard node <{}, {}, {:?}> with unspecified status",
+            ip,
+            port,
+            time,
+          ),
+          crate::types::health::Status::Alive => {}
+          crate::types::health::Status::Sus => {
+            // i'm being suspected!!!!!
+            if ip == self.me.ip && port == self.me.port && time == self.me.timestamp {
+              self
+                .list
+                .send(MembershipListCommand::Increment)
+                .await
+                .map_err(|_| Status::internal("send failed"))?;
+            }
+            info!(
+              "Heard that node <{}, {}, {:?} is suspicious",
+              ip, port, time
+            );
+            self.suspects.push((
+              Member {
+                ip,
+                port,
+                timestamp: time,
+              },
+              Instant::now(),
+            ));
           }
-          info!(
-            "Heard that node <{}, {}, {:?} is suspicious",
-            ip, port, time
-          );
-          self.suspects.push((
-            Member {
-              ip,
-              port,
-              timestamp: time,
-            },
-            Instant::now(),
-          ));
+          crate::types::health::Status::Failed => {
+            info!("Heard that node <{}, {}, {:?} has failed", ip, port, time)
+          }
         }
-        crate::types::health::Status::Failed => {
-          info!("Heard that node <{}, {}, {:?} has failed", ip, port, time)
-        }
+      } else {
       }
     }
 
@@ -139,9 +146,13 @@ impl MembershipService for MembershipServer {
     match config.opt {
       Some(Opt::DropRate(rate)) => self.drop_rate.store(rate, Ordering::Relaxed),
       Some(Opt::SuspicionEnabled(sus)) => {
-        self.list.send(MembershipListCommand::Switch(sus)).await.expect("switch works");
+        self
+          .list
+          .send(MembershipListCommand::Switch(sus))
+          .await
+          .expect("switch works");
         self.suspicion_enabled.store(sus, Ordering::Relaxed)
-      },
+      }
       None => (),
     };
 

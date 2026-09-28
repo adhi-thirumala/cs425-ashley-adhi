@@ -84,7 +84,7 @@ async fn main() -> anyhow::Result<()> {
           tracing::info!("process exited because server ended")
     }
     // starting gossip task
-    _ = gossip::gossip(tx.clone(), introducer) => {
+    _ = gossip::gossip(tx.clone(), introducer, node_service.suspicion_enabled) => {
           tracing::info!("process exited because gossip thread ended")
     }
     // starting membership list thread
