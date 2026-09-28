@@ -118,7 +118,7 @@ impl MembershipList {
           .send(self.config_targets().await)
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
         MembershipListCommand::Increment => self.increment(),
-        MembershipListCommand::Switch(suspicion_enabled) => self.switch(suspicion_enabled),
+        MembershipListCommand::Switch(suspicion_enabled) => self.switch(suspicion_enabled).await?,
         MembershipListCommand::List(sender) => sender
           .send(self.list())
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
@@ -310,9 +310,12 @@ impl MembershipList {
     let Some(val) = self.arr.get_mut(idx) else {
       bail!("updated index that doesn't exist");
     };
-    if (!suspicion && counter > val.1.counter)
+    if !suspicion && counter == val.1.counter && sus == Status::Alive && val.1.sus == Status::Alive
+    {
+      val.2.send(val.1).await?;
+    } else if (!suspicion && counter > val.1.counter)
       || (suspicion
-        && (((sus == Status::Failed) && counter >= val.1.counter)
+        && ((sus == Status::Failed)
           || (counter == val.1.counter && sus == Status::Suspicious)
           || (counter > val.1.counter)))
     {
@@ -364,7 +367,7 @@ impl MembershipList {
     false
   }
 
-  fn switch(&mut self, suspicion_enabled: bool) {
+  async fn switch(&mut self, suspicion_enabled: bool) -> Result<()> {
     let status = if suspicion_enabled {
       Status::Suspicious
     } else {
@@ -377,10 +380,13 @@ impl MembershipList {
     };
 
     for entry in self.arr.iter_mut() {
+      entry.1.counter = 0;
       if entry.1.sus == not_status {
         entry.1.sus = status;
       }
+      entry.2.send(entry.1).await?;
     }
     self.suspicion_enabled.store(suspicion_enabled, Relaxed);
+    Ok(())
   }
 }
