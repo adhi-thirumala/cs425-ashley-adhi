@@ -131,11 +131,6 @@ fn set_drop_rate(args: ArgMatches, context: &mut Context) -> ReplReturn {
   )))
 }
 
-// ??
-async fn update_prompt<T>(_context: &mut T) -> ReplReturn {
-  Ok(Some("updated".to_string()))
-}
-
 pub async fn repl(
   tx: Sender<MembershipListCommand>,
   me: Member,

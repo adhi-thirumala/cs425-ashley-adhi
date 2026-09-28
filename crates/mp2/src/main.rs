@@ -5,8 +5,9 @@ mod membership;
 mod server;
 mod types;
 
+use dshared::Machine;
 use membership::MembershipList;
-use std::net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4};
+use std::{net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4}, path::PathBuf};
 use tokio::{
   select,
   sync::mpsc::{self},
@@ -31,6 +32,9 @@ struct Args {
 
   #[arg(short, long)]
   machine_num: u8,
+
+  #[arg(short, long)]
+  config: PathBuf,
 }
 
 fn init_logging(machine_num: u8) {
@@ -56,6 +60,8 @@ async fn main() -> anyhow::Result<()> {
 
   let node_service = MembershipServer::new(tx.clone(), args.port);
 
+  let introducer: Machine = toml::from_str(&tokio::fs::read_to_string(args.config).await?)?;
+
   select! {
     // starting grpc server
     res = Server::builder()
@@ -63,7 +69,7 @@ async fn main() -> anyhow::Result<()> {
       .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), node_service.info.port))) => {
     }
     // starting gossip task
-    _ = gossip::gossip(tx.clone(), node_service.info) => {
+    _ = gossip::gossip(tx.clone(), node_service.info, introducer) => {
 
     }
     // starting membership list thread

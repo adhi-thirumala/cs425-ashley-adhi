@@ -475,6 +475,7 @@ dependencies = [
  "serde",
  "shlex",
  "tokio",
+ "toml",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",

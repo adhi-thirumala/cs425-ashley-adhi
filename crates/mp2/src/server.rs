@@ -104,7 +104,7 @@ impl MembershipService for MembershipServer {
               port: port as u16,
               timestamp: self.info.timestamp,
             };
-            increment!(self.list, me);
+            let _ = increment!(self.list, me);
           }
           info!(
             "Heard that node <{}, {}, {:?} is suspicious",

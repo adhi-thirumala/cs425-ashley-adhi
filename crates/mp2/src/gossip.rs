@@ -1,13 +1,14 @@
 use std::error::Error;
 use std::net::IpAddr;
 
-use crate::membership::MembershipListCommand;
 use crate::constants::{CLEANUP, FAIL, GOSSIP};
-use crate::types::health::GossipRequest;
+use crate::membership::MembershipListCommand;
 use crate::types::health::membership_service_client::MembershipServiceClient;
+use crate::types::health::{GossipRequest};
 use crate::types::{Health, Member};
 use anyhow::{Context, Result, bail};
-use dshared::MAX_MESSAGE_SIZE;
+use dshared::{MAX_MESSAGE_SIZE, Machine};
+use hickory_resolver::Resolver;
 use tokio::task::JoinSet;
 use tokio::{
   select,
@@ -30,7 +31,11 @@ macro_rules! send {
     match receive.await {
       Ok(val) => val,
       Err(e) => {
-        tracing::error!("failed to process {} with error: {}", stringify!($command), e.to_string());
+        tracing::error!(
+          "failed to process {} with error: {}",
+          stringify!($command),
+          e.to_string()
+        );
         continue;
       }
     }
@@ -107,7 +112,8 @@ pub async fn check_fail(
   }
 }
 
-pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basic! */) {
+pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member, introducer: Machine) {
+  contact_introducer(tx.clone(), introducer).await;
   let mut interval = tokio::time::interval(GOSSIP);
   interval.tick().await; // "The first tick completes immediately"
   interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -123,7 +129,7 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basi
       Ok(_) => {}
       Err(e) => tracing::error!("increment error: {}", e.to_string()),
     };
-  // }
+    // }
     let alive_list = send!(tx, AliveList);
 
     for node in &alive_list.nodes {
@@ -131,12 +137,12 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basi
       let ip = match node
         .addr
         .clone()
-        .context("no address") 
-        .and_then(IpAddr::try_from) 
+        .context("no address")
+        .and_then(IpAddr::try_from)
       {
-        Ok(ip) => ip, 
-        Err(e)=> {
-          tracing::error!("could not parse address with error: {}", e.to_string()); 
+        Ok(ip) => ip,
+        Err(e) => {
+          tracing::error!("could not parse address with error: {}", e.to_string());
           continue;
         }
       };
@@ -145,26 +151,24 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basi
       // this block exists for logging "when a failure is detected or communicated from one machine to another"
       // we only communicate failure under suspicion, therefore:
       // if suspicion_enabled {
-        match sus {
-          crate::types::health::Status::Unspecified => tracing::error!(
-            "Gossiping node <{}, {}, {:?}> with unspecified status",
-            ip,
-            node.port,
-            node.time,
-          ),
-          crate::types::health::Status::Alive => {}
-          crate::types::health::Status::Sus => info!(
-            "Gossiping that node <{}, {}, {:?} is suspicious",
-            ip, node.port, node.time
-          ),
-          crate::types::health::Status::Failed => info!(
-            "Gossiping that node <{}, {}, {:?} has failed",
-            ip, node.port, node.time
-          ),
-        }
+      match sus {
+        crate::types::health::Status::Unspecified => tracing::error!(
+          "Gossiping node <{}, {}, {:?}> with unspecified status",
+          ip,
+          node.port,
+          node.time,
+        ),
+        crate::types::health::Status::Alive => {}
+        crate::types::health::Status::Sus => info!(
+          "Gossiping that node <{}, {}, {:?} is suspicious",
+          ip, node.port, node.time
+        ),
+        crate::types::health::Status::Failed => info!(
+          "Gossiping that node <{}, {}, {:?} has failed",
+          ip, node.port, node.time
+        ),
+      }
       // }
-      
-
     }
 
     let mut handles = targets
@@ -187,7 +191,30 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, me: Member /* Visual Basi
   }
 }
 
-// i initially named this yap
+async fn contact_introducer(tx: Sender<MembershipListCommand>, introducer: Machine) {
+  // when we first start, we try to contact the introducer.  hopefully, they send a membership list back
+  let resolver = Resolver::builder_tokio()
+    .expect("please work")
+    .build()
+    .expect("please");
+  let lookup_ip = resolver
+    .lookup_ip(&introducer.hostname)
+    .await
+    .expect("we can look up the ip");
+  let introducer_ip = lookup_ip.iter().next().expect("the iter works");
+  let introducer_port = introducer.port;
+  let (sender, receive) = oneshot::channel();
+  if let Err(e) = tx.send(MembershipListCommand::AliveList(sender)).await {
+    tracing::error!("failed to send command with error: {}", e.to_string());
+  };
+  let me_list = receive.await.expect("we can get a list of just ourselves");
+  let _ = tell(
+    format!("http://{}:{}", introducer_ip, introducer_port),
+    me_list,
+  )
+  .await;
+}
+
 async fn tell(uri: String, gossip_request: GossipRequest) -> anyhow::Result<()> {
   let endpoint = Endpoint::from_shared(uri)?;
   let mut connection = match endpoint.connect().await {
