@@ -65,8 +65,8 @@ async fn main() -> anyhow::Result<()> {
   init_logging(args.machine_num);
 
   let (tx, rx) = mpsc::channel(BUF_SIZE);
-  let mut membership_list = MembershipList::new(args.port);
   let suspicion_enabled = Arc::new(AtomicBool::new(false));
+  let mut membership_list = MembershipList::new(args.port, suspicion_enabled.clone());
   let drop_rate = Arc::new(AtomicF32::new(0.0));
   let node_service = MembershipServer::new(
     tx.clone(),

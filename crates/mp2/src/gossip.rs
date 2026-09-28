@@ -75,6 +75,7 @@ pub async fn check_fail(
   mut health: Health,
   tx: Sender<MembershipListCommand>,
   mut health_update: Receiver<Health>,
+  suspicion_enabled: Arc<AtomicBool>,
 ) -> Result<()> {
   loop {
     select! {
@@ -82,8 +83,14 @@ pub async fn check_fail(
       health = new_health.context("closed membership list channel")?;
     }
     _ = sleep(FAIL) => {
-      tx.send(MembershipListCommand::MarkDead { member: member.clone(), health: health.clone() }).await?;
-      info!("Node <{}, {}, {:?} marked as failed", member.ip, member.port, member.timestamp);
+      if suspicion_enabled.load(Relaxed) {
+        tx.send(MembershipListCommand::MarkSus { member: member.clone(), health: health.clone() }).await?;
+        info!("Node <{}, {}, {:?} marked as suspicious", member.ip, member.port, member.timestamp);
+      } else {
+        tx.send(MembershipListCommand::MarkDead { member: member.clone(), health: health.clone() }).await?;
+        info!("Node <{}, {}, {:?} marked as failed", member.ip, member.port, member.timestamp);
+      }
+
         select! {
           new_health = health_update.recv() => {
             health = new_health.context("closed membership list channel")?;
@@ -99,7 +106,9 @@ pub async fn check_fail(
               //    dead
               // 6. there is no check_fail task running for the node since it has joined.
               // 7. bad things happen
-            delete!(tx, member, health);
+              if !suspicion_enabled.load(Relaxed) {
+                delete!(tx, member, health);
+              }
           }
         }
       }

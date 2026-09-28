@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 
 use crate::constants;
 use crate::gossip::check_fail;
@@ -26,12 +29,17 @@ pub struct MembershipList {
   arr: Vec<(Member, Health, Sender<Health>)>,
   me: Member,
   counter: u64,
+  suspicion_enabled: Arc<AtomicBool>,
 }
 
 pub enum MembershipListCommand {
   Merge(GossipRequest),
   // Get(Member, oneshot::Sender<Option<Health>>),
   MarkDead {
+    member: Member,
+    health: Health,
+  },
+  MarkSus {
     member: Member,
     health: Health,
   },
@@ -45,18 +53,20 @@ pub enum MembershipListCommand {
     sender: oneshot::Sender<GossipRequest>,
     increment: bool,
   },
+  List(oneshot::Sender<GossipRequest>),
   ConfigList(oneshot::Sender<Vec<MembershipServiceClient<Channel>>>),
   Increment,
   Switch(bool),
 }
 
 impl MembershipList {
-  pub fn new(port: u16) -> Self {
+  pub fn new(port: u16, suspicion_enabled: Arc<AtomicBool>) -> Self {
     Self {
       map: HashMap::new(),
       arr: Vec::new(),
       me: Member::me(port),
       counter: 0,
+      suspicion_enabled: suspicion_enabled,
     }
   }
 
@@ -108,6 +118,10 @@ impl MembershipList {
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
         MembershipListCommand::Increment => self.increment(),
         MembershipListCommand::Switch(suspicion_enabled) => self.switch(suspicion_enabled),
+        MembershipListCommand::List(sender) => sender
+          .send(self.list())
+          .map_err(|_| anyhow!("failed to send back to request caller"))?,
+        MembershipListCommand::MarkSus { member, health } => self.mark_sus(member, health),
       };
     }
   }
@@ -173,7 +187,43 @@ impl MembershipList {
     }
   }
 
+  pub fn mark_sus(&mut self, member: Member, health: Health) {
+    let Some(idx) = self.map.get(&member) else {
+      return;
+    };
+    let Some(val) = self.arr.get_mut(*idx) else {
+      return;
+    };
+    if health.counter >= val.1.counter {
+      val.1.sus = Status::Suspicious;
+    }
+  }
+
   pub fn alive_list(&self) -> GossipRequest {
+    let mut nodes = self
+      .arr
+      .iter()
+      .filter(|val| val.1.sus == Status::Alive)
+      .map(|val| Node {
+        time: Some(Timestamp::from(val.0.timestamp)),
+        port: val.0.port.into(),
+        sus: health::Status::from(val.1.sus).into(),
+        counter: val.1.counter,
+        addr: Some(val.0.ip.into()),
+      })
+      .collect::<Vec<_>>();
+    //push self
+    nodes.push(Node {
+      time: Some(Timestamp::from(self.me.timestamp)),
+      port: self.me.port.into(),
+      sus: health::Status::Alive.into(),
+      counter: self.counter,
+      addr: Some(self.me.ip.into()),
+    });
+    GossipRequest { nodes }
+  }
+
+  pub fn list(&self) -> GossipRequest {
     let mut nodes: Vec<Node> = Vec::new();
     self.arr.iter().for_each(|val| {
       nodes.push(Node {
@@ -253,10 +303,16 @@ impl MembershipList {
   // }
 
   fn update(&mut self, idx: usize, sus: Status, counter: u64) -> Result<()> {
-    if counter > self.arr[idx].1.counter {
-      let Some(val) = self.arr.get_mut(idx) else {
-        bail!("updated index that doesn't exist");
-      };
+    let suspicion = self.suspicion_enabled.load(Relaxed);
+    let Some(val) = self.arr.get_mut(idx) else {
+      bail!("updated index that doesn't exist");
+    };
+    if (!suspicion && counter > val.1.counter)
+      || (suspicion
+        && ((sus == Status::Failed)
+          || (counter == val.1.counter && sus == Status::Suspicious)
+          || (counter > val.1.counter)))
+    {
       val.1.sus = sus;
       val.1.counter = counter;
       val.2.blocking_send(val.1)?;
@@ -273,7 +329,10 @@ impl MembershipList {
     self.map.insert(member, self.arr.len());
     let (tx, rx) = mpsc::channel(4);
     let sender = sender.clone();
-    tokio::spawn(async move { check_fail(member, health, sender, rx).await });
+    let suspicion_enabled_clone = self.suspicion_enabled.clone();
+    tokio::spawn(
+      async move { check_fail(member, health, sender, rx, suspicion_enabled_clone).await },
+    );
     self.arr.push((member, health, tx));
   }
 
