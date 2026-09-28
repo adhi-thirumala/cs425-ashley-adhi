@@ -1,5 +1,8 @@
 use std::error::Error;
 use std::net::IpAddr;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
 
 use crate::constants::{FAIL, GOSSIP, TIMEOUT};
 use crate::membership::MembershipListCommand;
@@ -18,6 +21,7 @@ use tokio::{
   },
   time::sleep,
 };
+use tonic::Status;
 use tonic::transport::Endpoint;
 use tracing::info;
 
@@ -71,6 +75,7 @@ pub async fn check_fail(
   mut health: Health,
   tx: Sender<MembershipListCommand>,
   mut health_update: Receiver<Health>,
+  suspicion_enabled: Arc<AtomicBool>,
 ) -> Result<()> {
   loop {
     select! {
@@ -78,8 +83,14 @@ pub async fn check_fail(
       health = new_health.context("closed membership list channel")?;
     }
     _ = sleep(FAIL) => {
-      tx.send(MembershipListCommand::MarkDead { member: member.clone(), health: health.clone() }).await?;
-      info!("Node <{}, {}, {:?} marked as failed", member.ip, member.port, member.timestamp);
+      if suspicion_enabled.load(Relaxed) {
+        tx.send(MembershipListCommand::MarkSus { member: member.clone(), health: health.clone() }).await?;
+        info!("Node <{}, {}, {:?} marked as suspicious", member.ip, member.port, member.timestamp);
+      } else {
+        tx.send(MembershipListCommand::MarkDead { member: member.clone(), health: health.clone() }).await?;
+        info!("Node <{}, {}, {:?} marked as failed", member.ip, member.port, member.timestamp);
+      }
+
         select! {
           new_health = health_update.recv() => {
             health = new_health.context("closed membership list channel")?;
@@ -95,7 +106,9 @@ pub async fn check_fail(
               //    dead
               // 6. there is no check_fail task running for the node since it has joined.
               // 7. bad things happen
-            delete!(tx, member, health);
+              if !suspicion_enabled.load(Relaxed) {
+                delete!(tx, member, health);
+              }
           }
         }
       }
@@ -103,21 +116,45 @@ pub async fn check_fail(
   }
 }
 
-pub async fn gossip(tx: Sender<MembershipListCommand>, introducer: Machine) {
+pub async fn gossip(
+  tx: Sender<MembershipListCommand>,
+  introducer: Machine,
+  suspicion_enabled: Arc<AtomicBool>,
+) -> Result<()> {
   contact_introducer(tx.clone(), introducer).await;
   let mut interval = tokio::time::interval(GOSSIP);
   interval.tick().await; // "The first tick completes immediately"
   interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
   loop {
     interval.tick().await;
-
-    // connect to b random targets
     let targets = send!(tx, Targets);
+    let suspicion = suspicion_enabled.load(Relaxed);
 
-    // should only increment if suspicion_enabled=false OR suspected
-    // if asdf {
-    // }
-    let alive_list = {
+    if suspicion {
+      tx.send(MembershipListCommand::Increment)
+        .await
+        .map_err(|_| Status::internal("send failed"))?;
+    }
+
+    // leave me alone
+    let list = if suspicion {
+      let (sender, receive) = oneshot::channel();
+      if let Err(e) = tx.send(MembershipListCommand::List(sender)).await {
+        tracing::error!("failed to send command with error: {}", e.to_string());
+        continue;
+      }
+      match receive.await {
+        Ok(val) => val,
+        Err(e) => {
+          tracing::error!(
+            "failed to process {} with error: {}",
+            stringify!(AliveList),
+            e.to_string()
+          );
+          continue;
+        }
+      }
+    } else {
       let (sender, receive) = oneshot::channel();
       if let Err(e) = tx
         .send(MembershipListCommand::AliveList {
@@ -142,7 +179,7 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, introducer: Machine) {
       }
     };
 
-    for node in &alive_list.nodes {
+    for node in &list.nodes {
       let sus = node.sus();
       let ip = match node
         .addr
@@ -157,28 +194,27 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, introducer: Machine) {
         }
       };
 
-      // TODO: once adhi pushes his changes
       // this block exists for logging "when a failure is detected or communicated from one machine to another"
       // we only communicate failure under suspicion, therefore:
-      // if suspicion_enabled {
-      match sus {
-        crate::types::health::Status::Unspecified => tracing::error!(
-          "Gossiping node <{}, {}, {:?}> with unspecified status",
-          ip,
-          node.port,
-          node.time,
-        ),
-        crate::types::health::Status::Alive => {}
-        crate::types::health::Status::Sus => info!(
-          "Gossiping that node <{}, {}, {:?} is suspicious",
-          ip, node.port, node.time
-        ),
-        crate::types::health::Status::Failed => info!(
-          "Gossiping that node <{}, {}, {:?} has failed",
-          ip, node.port, node.time
-        ),
+      if suspicion {
+        match sus {
+          crate::types::health::Status::Unspecified => tracing::error!(
+            "Gossiping node <{}, {}, {:?}> with unspecified status",
+            ip,
+            node.port,
+            node.time,
+          ),
+          crate::types::health::Status::Alive => {}
+          crate::types::health::Status::Sus => info!(
+            "Gossiping that node <{}, {}, {:?} is suspicious",
+            ip, node.port, node.time
+          ),
+          crate::types::health::Status::Failed => info!(
+            "Gossiping that node <{}, {}, {:?} has failed",
+            ip, node.port, node.time
+          ),
+        }
       }
-      // }
     }
 
     let mut handles = targets
@@ -186,7 +222,7 @@ pub async fn gossip(tx: Sender<MembershipListCommand>, introducer: Machine) {
       .map(|member| {
         tell(
           format!("http://{}:{}", member.ip, member.port),
-          alive_list.clone(),
+          list.clone(),
         )
       })
       .collect::<JoinSet<_>>();

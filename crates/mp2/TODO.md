@@ -1,18 +1,20 @@
 - [x] fix list_self
 - [x] config introducer node
-    - [ ] seed membership list with self ~~and introducer node~~ if not already done
-- [ ] implement suspicion
-    - [ ] listening to gossip - 
-        - [ ] increments when suspected or suspicion disabled, 
-        - [ ] and ignores sus field otherwise
-    - [ ] gossiping whole list, rather than alive list
-    - [ ] properly mark dead vs suspicious in check fail
-    - [ ] retain failed entries, so FAILED can be disseminated
-    - [ ] suspicion specific merge logic
-    - [ ] send config message on
-        - [ ] drop rate
-        - [ ] suspicion enabled
-            - [ ] transition SUS <-> FAILED
+    - [x] seed membership list with self ~~and introducer node~~ if not already done
+- [x] implement suspicion
+    - [x] listening to gossip - 
+        - [x] increments when suspected, 
+        - [x] and ignores sus field otherwise
+    - [x] gossiping whole list, rather than alive list
+    - [x] properly mark dead vs suspicious in check fail
+    - [x] retain failed entries, so FAILED can be disseminated
+    - [x] suspicion specific merge logic
+    - [x] send config message on
+        - [x] drop rate
+        - [x] suspicion enabled
+            - [x] transition SUS <-> FAILED
+            - [x] reset counter
+            - [ ] ~~SUS -> FAILED: clean up old entries~~
 - [ ] display suspects
 - [ ] double check proper logging
 - [ ] report
