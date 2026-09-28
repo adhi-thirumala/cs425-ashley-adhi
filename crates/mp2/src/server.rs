@@ -68,29 +68,29 @@ impl MembershipService for MembershipServer {
 
     let gossip = request.into_inner();
 
-    for node in &gossip.nodes {
-      let sus = node.sus();
-      let ip = match node
-        .addr
-        .clone()
-        .context("no address")
-        .and_then(IpAddr::try_from)
-      {
-        Ok(ip) => ip,
-        Err(e) => {
-          tracing::error!("could not parse address with error: {}", e.to_string());
-          continue;
-        }
-      };
-      let port = node.port as u16;
-      let time = node
-        .time
-        .and_then(|ts| SystemTime::try_from(ts).ok())
-        .expect("timestamp should parse");
+    // this block exists for logging "when a failure is detected or communicated from one machine to another"
+    // we only communicate failure under suspicion, therefore:
+    if self.suspicion_enabled.load(Relaxed) {
+      for node in &gossip.nodes {
+        let sus = node.sus();
+        let ip = match node
+          .addr
+          .clone()
+          .context("no address")
+          .and_then(IpAddr::try_from)
+        {
+          Ok(ip) => ip,
+          Err(e) => {
+            tracing::error!("could not parse address with error: {}", e.to_string());
+            continue;
+          }
+        };
+        let port = node.port as u16;
+        let time = node
+          .time
+          .and_then(|ts| SystemTime::try_from(ts).ok())
+          .expect("timestamp should parse");
 
-      // this block exists for logging "when a failure is detected or communicated from one machine to another"
-      // we only communicate failure under suspicion, therefore:
-      if self.suspicion_enabled.load(Relaxed) {
         match sus {
           crate::types::health::Status::Unspecified => tracing::error!(
             "Heard node <{}, {}, {:?}> with unspecified status",
@@ -125,7 +125,6 @@ impl MembershipService for MembershipServer {
             info!("Heard that node <{}, {}, {:?} has failed", ip, port, time)
           }
         }
-      } else {
       }
     }
 
