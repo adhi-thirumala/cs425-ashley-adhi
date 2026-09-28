@@ -19,31 +19,24 @@ use tracing::info;
 
 #[derive(Clone)]
 pub struct MembershipServer {
-  pub(crate) info: Member,
   pub(crate) suspicion_enabled: Arc<AtomicBool>,
   pub(crate) drop_rate: Arc<AtomicF32>,
   pub(crate) list: Sender<MembershipListCommand>,
 }
 
 impl MembershipServer {
-  pub fn new(list: Sender<MembershipListCommand>, port: u16) -> Self {
+  pub fn new(
+    list: Sender<MembershipListCommand>,
+    port: u16,
+    suspicion_enabled: Arc<AtomicBool>,
+    drop_rate: Arc<AtomicF32>,
+  ) -> Self {
     MembershipServer {
-      info: Member {
-        ip: get_local_ip().expect("can determine local ip"),
-        port: port,
-        timestamp: SystemTime::now(),
-      },
-      suspicion_enabled: Arc::new(false.into()),
-      drop_rate: Arc::new(0.0.into()),
+      suspicion_enabled,
+      drop_rate,
       list,
     }
   }
-}
-
-fn get_local_ip() -> Option<std::net::IpAddr> {
-  let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
-  socket.connect("8.8.8.8:80").ok()?;
-  socket.local_addr().ok().map(|addr| addr.ip())
 }
 
 // listens for gossip and control messages and acts accordingly
