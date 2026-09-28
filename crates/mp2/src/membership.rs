@@ -47,6 +47,7 @@ pub enum MembershipListCommand {
   },
   ConfigList(oneshot::Sender<Vec<MembershipServiceClient<Channel>>>),
   Increment,
+  Switch(bool),
 }
 
 impl MembershipList {
@@ -106,6 +107,7 @@ impl MembershipList {
           .send(self.config_targets().await)
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
         MembershipListCommand::Increment => self.increment(),
+        MembershipListCommand::Switch(suspicion_enabled) => self.switch(suspicion_enabled),
       };
     }
   }
@@ -292,5 +294,25 @@ impl MembershipList {
       return true;
     }
     false
+  }
+
+  fn switch(&mut self, suspicion_enabled: bool) {
+    let status = if suspicion_enabled {
+      Status::Suspicious
+    } else {
+      Status::Failed
+    };
+    let not_status = if suspicion_enabled {
+      Status::Failed
+    } else {
+      Status::Suspicious
+    };
+
+    for entry in self.arr.iter_mut() {
+      entry.1.counter = 0; // does this actually update?
+      if entry.1.sus == not_status {
+        entry.1.sus = status;
+      }
+    }
   }
 }

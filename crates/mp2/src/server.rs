@@ -138,7 +138,10 @@ impl MembershipService for MembershipServer {
     let config = request.into_inner();
     match config.opt {
       Some(Opt::DropRate(rate)) => self.drop_rate.store(rate, Ordering::Relaxed),
-      Some(Opt::SuspicionEnabled(sus)) => self.suspicion_enabled.store(sus, Ordering::Relaxed),
+      Some(Opt::SuspicionEnabled(sus)) => {
+        self.list.send(MembershipListCommand::Switch(sus)).await.expect("switch works");
+        self.suspicion_enabled.store(sus, Ordering::Relaxed)
+      },
       None => (),
     };
 
