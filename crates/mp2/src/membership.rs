@@ -3,12 +3,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::SystemTime;
 
 use crate::constants;
 use crate::gossip::check_fail;
 use crate::types::health::membership_service_client::MembershipServiceClient;
 use crate::types::health::{GossipRequest, Node};
-use crate::types::{Health, Member, Status, health};
+use crate::types::{Health, Member, Status, SusList, health};
 use anyhow::Context;
 use anyhow::{Result, anyhow, bail};
 use hyper_util::rt::TokioIo;
@@ -29,6 +30,7 @@ pub struct MembershipList {
   me: Member,
   counter: u64,
   suspicion_enabled: Arc<AtomicBool>,
+  suspects: Arc<SusList>,
 }
 
 pub enum MembershipListCommand {
@@ -59,13 +61,14 @@ pub enum MembershipListCommand {
 }
 
 impl MembershipList {
-  pub fn new(port: u16, suspicion_enabled: Arc<AtomicBool>) -> Self {
+  pub fn new(port: u16, suspicion_enabled: Arc<AtomicBool>, suspects: Arc<SusList>) -> Self {
     Self {
       map: HashMap::new(),
       arr: Vec::new(),
       me: Member::me(port),
       counter: 0,
       suspicion_enabled,
+      suspects,
     }
   }
 
@@ -165,6 +168,9 @@ impl MembershipList {
             "Node <{}, {}, {:?}> has joined",
             member.ip, member.port, member.timestamp
           );
+          if health.sus != Status::Suspicious {
+            self.suspects.list.push((member, SystemTime::now()));
+          }
           self.insert(member, health, sender.clone());
         }
       }
@@ -192,6 +198,9 @@ impl MembershipList {
       return;
     };
     if health.counter >= val.1.counter {
+      if val.1.sus == Status::Suspicious {
+        self.suspects.list.push((val.0, SystemTime::now()));
+      }
       val.1.sus = Status::Suspicious;
     }
   }
@@ -220,17 +229,20 @@ impl MembershipList {
     GossipRequest { nodes }
   }
 
+  // it turns out we should not disseminate failure messages, and only disseminate alive and suspicion
   pub fn list(&self) -> GossipRequest {
-    let mut nodes: Vec<Node> = Vec::new();
-    self.arr.iter().for_each(|val| {
-      nodes.push(Node {
+    let mut nodes = self
+      .arr
+      .iter()
+      .filter(|val| val.1.sus != Status::Failed)
+      .map(|val| Node {
         time: Some(Timestamp::from(val.0.timestamp)),
         port: val.0.port.into(),
         sus: health::Status::from(val.1.sus).into(),
         counter: val.1.counter,
         addr: Some(val.0.ip.into()),
-      });
-    });
+      })
+      .collect::<Vec<_>>();
     //push self
     nodes.push(Node {
       time: Some(Timestamp::from(self.me.timestamp)),
@@ -304,6 +316,9 @@ impl MembershipList {
           || (counter == val.1.counter && sus == Status::Suspicious)
           || (counter > val.1.counter)))
     {
+      if sus == Status::Suspicious && val.1.sus != Status::Suspicious {
+        self.suspects.list.push((val.0, SystemTime::now()));
+      }
       val.1.sus = sus;
       val.1.counter = counter;
       val.2.send(val.1).await?;

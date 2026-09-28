@@ -78,7 +78,6 @@ async fn main() -> anyhow::Result<()> {
     args.port,
     suspicion_enabled.clone(),
     drop_rate.clone(),
-    sus_list.clone(),
   );
   let introducer: Machine = toml::from_str(&tokio::fs::read_to_string(args.config).await?)?;
   let repl_tx = tx.clone();
@@ -119,7 +118,7 @@ async fn main() -> anyhow::Result<()> {
     // starting membership list thread
     _ = tokio::spawn(async move{
 
-        let mut membership_list = MembershipList::new(args.port, suspicion_enabled.clone());
+        let mut membership_list = MembershipList::new(args.port, suspicion_enabled.clone(), sus_list.clone());
         let _ = membership_list.start(rx, tx.clone()).await;
     }) => {
           tracing::info!("process exited because membership list thread ended")

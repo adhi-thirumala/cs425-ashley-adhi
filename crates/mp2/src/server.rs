@@ -1,9 +1,9 @@
 use crate::membership::MembershipListCommand;
+use crate::types::Member;
 use crate::types::health::{
   ControlRequest, ControlResponse, GossipRequest, GossipResponse, control_request::Opt,
   membership_service_server::MembershipService,
 };
-use crate::types::{Member, SusList};
 use anyhow::Context;
 use anyhow::Result;
 use atomic_float::AtomicF32;
@@ -24,7 +24,6 @@ pub struct MembershipServer {
   pub(crate) drop_rate: Arc<AtomicF32>,
   pub(crate) list: Sender<MembershipListCommand>,
   pub(crate) me: Member,
-  pub(crate) suspects: Arc<SusList>,
 }
 
 impl MembershipServer {
@@ -33,14 +32,12 @@ impl MembershipServer {
     port: u16,
     suspicion_enabled: Arc<AtomicBool>,
     drop_rate: Arc<AtomicF32>,
-    suspects: Arc<SusList>,
   ) -> Self {
     MembershipServer {
       suspicion_enabled,
       drop_rate,
       list,
       me: Member::me(port),
-      suspects,
     }
   }
 }
@@ -112,14 +109,6 @@ impl MembershipService for MembershipServer {
               "Heard that node <{}, {}, {:?} is suspicious",
               ip, port, time
             );
-            self.suspects.list.push((
-              Member {
-                ip,
-                port,
-                timestamp: time,
-              },
-              SystemTime::now(),
-            ));
           }
           crate::types::health::Status::Failed => {
             info!("Heard that node <{}, {}, {:?} has failed", ip, port, time)
