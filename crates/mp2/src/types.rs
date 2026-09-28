@@ -1,5 +1,6 @@
 use crate::types;
 use anyhow::{Result, anyhow};
+use local_ip_address::local_ip;
 use std::{net::IpAddr, time::SystemTime};
 
 pub mod health {
@@ -24,6 +25,25 @@ pub enum Status {
   Alive,
   Suspicious,
   Failed,
+}
+
+impl Member {
+  pub fn me(port: u16) -> Self {
+    Self {
+      ip: local_ip().expect("don't have a non-loopback network interface"),
+      port,
+      timestamp: SystemTime::now(),
+    }
+  }
+}
+
+impl Health {
+  pub fn new() -> Self {
+    Self {
+      sus: Status::Alive,
+      counter: 1,
+    }
+  }
 }
 
 impl From<health::Status> for Status {
