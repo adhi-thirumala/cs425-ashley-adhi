@@ -26,7 +26,7 @@ facts:
 failure:
 - fail recover
     - must modify MP2 to spport this
-- "make all data durable to disk before acknowledging"
+- "make all data durable to disk before acknowledging" - SSTABLE CRATE!!!!!!a (ADHI)
 - mark down on failure detection
     - otherwise, up
 - "the simplest way to deal with this for your MP2 without much change is to keep your suspicion timeout infinite and let the node be marked suspected on f_fail and have a node send refute messages upon restart after a crash"
@@ -47,6 +47,29 @@ how is this implemented
 - something something quorum
 - "multi-writer atomic-register quorum protocol, such as the two-phase Attiya, Bar-Noy, and Dolev (ABD) algorithm"
 - linearizability checkers
+### the actual algorithm explained by adhi at 4:00 am 
+stored as key, (value, (timestamp, id)
+timestamp is just a number we can just do addition here. we just need something that has a well ordering
+id is whatever the membership list gives us
+#### write(k, v)
+phase 1
+ - for all alive nodes (since no point in dead) rpc call get(k) -> all pairs from everyone - if not present at node - rpc return None (option type!!!!, no reason to return ID since we know the ID since we must have made a call to them)
+ - once initial node has received from majority total nodes (not alive) (figure out early return or can we make a bounded joinset/unordered future stream)
+ - get the biggest timestamp seen.
+ - in t', store biggest + 1
+phase 2
+ - for all alive nodes (since point in dead) - rpc call write(k, v, t')
+    - in rpc -> if t' > existing t or if t is None, store (k, v, t') on disk
+    - return ack regardless of above branch (implication is that on this machine, there is a k, v with a timestamp >= t' because if someone later has gotten here first, they override us)
+- on home node - when majority of total node acks are received, return OK
+
+#### read(k)
+same phase 1 but select the biggest one (don't add)
+run phase 2 with params of biggest k, v, t' that we have seen
+if phase 2 says OK, return v from phase 1
+
+#### various thoughts
+abstract out phase 1 (get phase) and phase 2 (set phase) into functions where get phase just returns biggest timestamp seen and set returns a Result<E>
 
 ## eventual no read repair
 write after read...
