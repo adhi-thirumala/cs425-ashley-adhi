@@ -133,12 +133,9 @@ pub async fn gossip(
     let targets = send!(tx, Targets);
     let suspicion = suspicion_enabled.load(Relaxed);
 
-    // increment if suspicion is disabled (we are heartbeating)
-    if !suspicion {
-      tx.send(MembershipListCommand::Increment)
-        .await
-        .map_err(|_| Status::internal("send failed"))?;
-    }
+    tx.send(MembershipListCommand::Increment)
+      .await
+      .map_err(|_| Status::internal("send failed"))?;
 
     // leave me alone
     let list = if suspicion {
@@ -163,7 +160,7 @@ pub async fn gossip(
       if let Err(e) = tx
         .send(MembershipListCommand::AliveList {
           sender,
-          increment: true,
+          increment: false,
         })
         .await
       {
