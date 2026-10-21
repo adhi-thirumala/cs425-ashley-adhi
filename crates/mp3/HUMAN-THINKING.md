@@ -26,7 +26,7 @@ facts:
 failure:
 - fail recover
     - must modify MP2 to spport this
-- "make all data durable to disk before acknowledging" - SSTABLE CRATE!!!!!!a (ADHI)
+- "make all data durable to disk before acknowledging" - two files - (<key>.value) (<key>.timestamp)
 - mark down on failure detection
     - otherwise, up
 - "the simplest way to deal with this for your MP2 without much change is to keep your suspicion timeout infinite and let the node be marked suspected on f_fail and have a node send refute messages upon restart after a crash"
