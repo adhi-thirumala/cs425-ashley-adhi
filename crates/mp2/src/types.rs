@@ -1,10 +1,10 @@
-use crate::types;
 use anyhow::{Result, anyhow};
 use append_only_vec::AppendOnlyVec;
+use chrono::{DateTime, Utc};
 use local_ip_address::local_ip;
-use std::{net::IpAddr, time::SystemTime};
+use std::{fmt, net::IpAddr, time::SystemTime};
 
-pub mod health {
+pub(crate) mod health {
   tonic::include_proto!("health.v1");
 }
 
@@ -28,7 +28,7 @@ pub enum Status {
   Failed,
 }
 
-pub(crate) struct SusList {
+pub struct SusList {
   pub list: AppendOnlyVec<(Member, SystemTime)>,
 }
 
@@ -66,8 +66,8 @@ impl From<Status> for health::Status {
 impl From<IpAddr> for health::node::Addr {
   fn from(value: IpAddr) -> Self {
     match value {
-      IpAddr::V4(ipv4_addr) => types::health::node::Addr::V4(ipv4_addr.to_bits()),
-      IpAddr::V6(ipv6_addr) => types::health::node::Addr::V6(ipv6_addr.octets().to_vec()),
+      IpAddr::V4(ipv4_addr) => health::node::Addr::V4(ipv4_addr.to_bits()),
+      IpAddr::V6(ipv6_addr) => health::node::Addr::V6(ipv6_addr.octets().to_vec()),
     }
   }
 }
@@ -84,5 +84,21 @@ impl TryFrom<health::node::Addr> for IpAddr {
         Ok(IpAddr::V6(nums.into()))
       }
     }
+  }
+}
+
+impl fmt::Display for SusList {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    writeln!(f, "Suspicious Nodes:")?;
+    self.list.iter().try_for_each(|value| {
+      Ok(writeln!(
+        f,
+        "{}:{} at {}",
+        value.0.ip,
+        value.0.port,
+        Into::<DateTime<Utc>>::into(value.1).format("%Y-%m-%d %H:%M:%S")
+      )?)
+    })?;
+    Ok(())
   }
 }

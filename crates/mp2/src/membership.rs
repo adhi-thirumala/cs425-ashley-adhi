@@ -127,7 +127,7 @@ impl MembershipList {
     }
   }
 
-  pub async fn merge(
+  async fn merge(
     &mut self,
     incoming: GossipRequest,
     sender: &mpsc::Sender<MembershipListCommand>,
@@ -178,7 +178,7 @@ impl MembershipList {
     Ok(())
   }
 
-  pub fn mark_dead(&mut self, member: Member, health: Health) {
+  fn mark_dead(&mut self, member: Member, health: Health) {
     let Some(idx) = self.map.get(&member) else {
       return;
     };
@@ -190,7 +190,7 @@ impl MembershipList {
     }
   }
 
-  pub fn mark_sus(&mut self, member: Member, health: Health) {
+  fn mark_sus(&mut self, member: Member, health: Health) {
     let Some(idx) = self.map.get(&member) else {
       return;
     };
@@ -205,7 +205,7 @@ impl MembershipList {
     }
   }
 
-  pub fn alive_list(&self) -> GossipRequest {
+  fn alive_list(&self) -> GossipRequest {
     let mut nodes = self
       .arr
       .iter()
@@ -230,7 +230,7 @@ impl MembershipList {
   }
 
   // it turns out we should not disseminate failure messages, and only disseminate alive and suspicion
-  pub fn list(&self) -> GossipRequest {
+  fn list(&self) -> GossipRequest {
     let mut nodes = self
       .arr
       .iter()
@@ -254,7 +254,7 @@ impl MembershipList {
     GossipRequest { nodes }
   }
 
-  pub fn get_targets(&self) -> Vec<Member> {
+  fn get_targets(&self) -> Vec<Member> {
     self
       .arr
       .iter()
@@ -263,7 +263,7 @@ impl MembershipList {
       .sample(&mut rand::rng(), constants::FANOUT)
   }
 
-  pub async fn config_targets(&self) -> Vec<MembershipServiceClient<Channel>> {
+  async fn config_targets(&self) -> Vec<MembershipServiceClient<Channel>> {
     let mut set = self
       .arr
       .iter()
@@ -294,7 +294,7 @@ impl MembershipList {
     conns
   }
 
-  pub fn increment(&mut self) {
+  fn increment(&mut self) {
     self.counter += 1;
   }
 

@@ -1,17 +1,16 @@
 mod command;
-mod constants;
-mod gossip;
-mod membership;
-mod server;
-mod types;
 
 use append_only_vec::AppendOnlyVec;
 use atomic_float::AtomicF32;
+use clap::Parser;
+use dgroup_member::{
+  MembershipList, MembershipServer, MembershipServiceServer, SusList, constants::BUF_SIZE, gossip,
+  types::Member,
+};
 use dshared::Machine;
-use membership::MembershipList;
-use std::path::PathBuf;
 use std::{
   net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4},
+  path::PathBuf,
   sync::{Arc, atomic::AtomicBool},
 };
 use tokio::{
@@ -25,13 +24,6 @@ use tracing_subscriber::{
   layer::SubscriberExt,
   util::SubscriberInitExt,
 };
-use types::health::membership_service_server::MembershipServiceServer;
-
-use clap::Parser;
-use server::MembershipServer;
-
-use crate::types::SusList;
-use crate::{constants::BUF_SIZE, types::Member};
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -112,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
           tracing::info!("process exited because server ended")
     }
     // starting gossip task
-    _ = tokio::spawn(gossip::gossip(tx.clone(), introducer, node_service.suspicion_enabled)) => {
+    _ = tokio::spawn(gossip(tx.clone(), introducer, suspicion_enabled.clone())) => {
           tracing::info!("process exited because gossip thread ended")
     }
     // starting membership list thread

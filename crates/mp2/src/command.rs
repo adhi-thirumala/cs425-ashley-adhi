@@ -1,3 +1,4 @@
+use CustomError::StringError;
 use std::{
   fmt, process,
   sync::{
@@ -19,14 +20,8 @@ use tokio::{
 };
 use tracing::info;
 
-use crate::{
-  command::CustomError::StringError,
-  membership::MembershipListCommand,
-  types::{
-    Member, SusList,
-    health::{ControlRequest, control_request::Opt},
-  },
-};
+use dgroup_member::{ControlRequest, MembershipListCommand, types::Member};
+use dgroup_member::{Opt, SusList};
 
 struct Context {
   tx: Sender<MembershipListCommand>,
@@ -54,22 +49,6 @@ impl fmt::Display for CustomError {
       CustomError::ReplError(e) => write!(f, "REPL Error: {}", e),
       CustomError::StringError(s) => write!(f, "String Error: {}", s),
     }
-  }
-}
-
-impl fmt::Display for SusList {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    writeln!(f, "Suspicious Nodes:")?;
-    self.list.iter().try_for_each(|value| {
-      Ok(writeln!(
-        f,
-        "{}:{} at {}",
-        value.0.ip,
-        value.0.port,
-        Into::<DateTime<Utc>>::into(value.1).format("%Y-%m-%d %H:%M:%S")
-      )?)
-    })?;
-    Ok(())
   }
 }
 

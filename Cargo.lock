@@ -954,6 +954,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
+ "dgroup-member",
  "dshared",
  "hickory-resolver",
  "hyper-util",

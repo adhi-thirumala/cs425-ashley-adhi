@@ -10,6 +10,7 @@ atomic_float.workspace = true
 bytes.workspace = true
 clap.workspace = true
 chrono.workspace = true
+dgroup-member.workspace = true
 hickory-resolver.workspace = true
 hyper-util.workspace = true
 prost.workspace = true
