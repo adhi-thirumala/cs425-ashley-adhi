@@ -210,16 +210,16 @@ async fn connect(
 // i think this is not good
 async fn get(k: String) -> anyhow::Result<(Vec<u8>, u64)> {
   // query all storage nodes
-  let entry = match request_get(k).await {
+  let entry = match request_get(k.clone()).await {
     // variable names are bad here
     Ok(resp) => {
       if let Some(r) = resp {
         r
       } else {
-        bail!("be also sad");
+        bail!("no entry returned for key {}", k);
       }
     }
-    Err(_) => bail!("be sad"), // TODO
+    Err(_) => bail!("failed to ???"), // TODO
   };
 
   // return entry
@@ -232,12 +232,12 @@ pub async fn write(k: String, v_path: String) -> anyhow::Result<Vec<Node>> {
   // get phase
   let entry = match get(k.clone()).await {
     Ok(res) => res,
-    Err(_) => bail!("be super sad"),
+    Err(e) => bail!("failed to get latest entry for {}: {:?}", k, e),
   };
   let t = entry.1 + 1; // something something integer overflow
   let v = match fs::read(v_path) {
     Ok(bytes) => bytes,
-    Err(err) => bail!("be sad! beacuse of {:?}", err),
+    Err(e) => bail!("failed to parse value into bytes: {:?}", e),
   };
 
   // set phase
@@ -250,13 +250,13 @@ pub async fn read(k: String) -> anyhow::Result<Vec<u8>> {
   // get phase
   let entry = match get(k.clone()).await {
     Ok(res) => res,
-    Err(_) => bail!("be super sad"),
+    Err(e) => bail!("failed to get latest entry for {}: {:?}", k, e),
   };
 
   // set phase
   match request_write(k, entry.0.clone(), entry.1).await {
     // TODO: cloning seems bad
     Ok(_) => Ok(entry.0),
-    Err(err) => bail!("error: {}", err),
+    Err(e) => bail!("failed to request write: {}", e),
   }
 }
