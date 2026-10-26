@@ -24,6 +24,7 @@ struct Config {
   consistency: Consistency,
   r: u8,
   w: u8,
+  replication: u8,
 }
 enum Consistency {
   Strong,
@@ -34,6 +35,7 @@ const CONFIG: Config = Config {
   consistency: Consistency::Strong,
   r: 2,
   w: 2,
+  replication: 5,
 };
 
 // placeholder, import from somewhere else
@@ -52,6 +54,7 @@ fn get_membership_list() -> Vec<Node> {
 
 // make it possible to request just timestamps and not values for a given key k?
 async fn request_get(k: String) -> anyhow::Result<Option<GetResponse>> {
+  // TODO: filter connection to just query storage node and replicas
   let mut vt_pairs = get_connections()
     .await
     .into_iter()
@@ -103,6 +106,7 @@ async fn request_get(k: String) -> anyhow::Result<Option<GetResponse>> {
 // TODO: replication
 // return vec of nodes that were written to i guess
 async fn request_write(k: String, v: Vec<u8>, t: u64) -> anyhow::Result<Vec<Node>> {
+  // TODO: filter connection to just write to storage node and replicas
   let mut vt_pairs = get_connections()
     .await
     .into_iter()
