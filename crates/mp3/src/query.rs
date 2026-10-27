@@ -8,23 +8,26 @@
 // - the other consistency modes lol
 // - read repair
 
-use crate::constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT};
-use crate::kv::dkv_service_client::DkvServiceClient;
-use crate::kv::{GetRequest, GetResponse, PutRequest};
+use crate::constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION};
+use crate::types::kv::dkv_service_client::DkvServiceClient;
+use crate::types::kv::{Entry, GetRequest, GetResponse, PutRequest};
 
-use anyhow::bail;
+use anyhow::{anyhow, bail};
+use dgroup_member::types::Member;
 use dshared::MAX_MESSAGE_SIZE;
-use std::fs;
+use std::path::Path;
 use std::{error::Error, net::IpAddr};
+use tokio::fs;
 use tokio::task::JoinSet;
 use tonic::transport::Endpoint;
 
 // state that should be moved
 struct Config {
   consistency: Consistency,
-  r: u8,
-  w: u8,
-  replication: u8,
+  r: usize,
+  w: usize,
+  replication: usize,
+  total_nodes: usize,
 }
 enum Consistency {
   Strong,
@@ -36,24 +39,16 @@ const CONFIG: Config = Config {
   r: 2,
   w: 2,
   replication: 5,
+  total_nodes: 10,
 };
 
 // placeholder, import from somewhere else
-// Suppose that the membership list has resolved IPs for us
-#[derive(Debug)]
-pub struct Node {
-  pub ip: IpAddr,
-  pub port: u16,
-  // ideally we also get machine number
-}
-
-// placeholder, import from somewhere else
-fn get_membership_list() -> Vec<Node> {
+fn get_membership_list() -> Vec<Member> {
   vec![]
 }
 
-// make it possible to request just timestamps and not values for a given key k?
-async fn request_get(k: String) -> anyhow::Result<Option<GetResponse>> {
+// make it possible to request just timestamps and not values for a given key k? (DONE: adhi)
+async fn request_get(k: String, value: bool, total_nodes: usize) -> anyhow::Result<Option<Entry>> {
   // TODO: filter connection to just query storage node and replicas
   let mut vt_pairs = get_connections()
     .await
@@ -61,7 +56,10 @@ async fn request_get(k: String) -> anyhow::Result<Option<GetResponse>> {
     .map(|(mut conn, node)| {
       let k = k.clone();
       async move {
-        match conn.get(tonic::Request::new(GetRequest { key: k })).await {
+        match conn
+          .get(tonic::Request::new(GetRequest { key: k, value }))
+          .await
+        {
           Ok(val) => Ok(val),
           Err(e) => {
             bail!(
@@ -75,44 +73,39 @@ async fn request_get(k: String) -> anyhow::Result<Option<GetResponse>> {
     })
     .collect::<JoinSet<_>>();
 
-  let mut response_count = 0;
-  let mut newest: Option<GetResponse> = None; // deep introspection
-  while response_count < CONFIG.r
+  let mut results = Vec::with_capacity(total_nodes.div_ceil(2));
+  while results.len() < total_nodes.div_ceil(2)
     && let Some(val) = vt_pairs.join_next().await
   {
     match val {
-      Ok(Ok(resp)) => {
-        let resp = resp.into_inner();
-        if newest
-          .as_ref() // prodigious thinking
-          .map_or(true, |new| resp.timestamp > new.timestamp)
-        {
-          newest = Some(resp);
-        }
-        response_count += 1;
-      }
+      Ok(Ok(resp)) => results.push(resp.into_inner()),
       Ok(Err(e)) => tracing::error!("{}", e.to_string()),
       Err(e) => tracing::error!("join error??: {}", e.to_string()),
     }
   }
 
-  if response_count < CONFIG.r {
-    // TODO: what to do here?
+  if results.len() < total_nodes.div_ceil(2) {
+    bail!("read for {k} failed to contact over half of total nodes")
   }
 
-  Ok(newest)
+  Ok(
+    results
+      .into_iter()
+      .filter_map(|get_response| get_response.entry)
+      .max_by_key(|get_response| get_response.timestamp),
+  )
 }
 
 // TODO: replication
-// return vec of nodes that were written to i guess
-async fn request_write(k: String, v: Vec<u8>, t: u64) -> anyhow::Result<Vec<Node>> {
+// return vec of nodes that were written to i guess - no - we just need to return ack or no ack
+async fn request_write(k: String, v: Vec<u8>, t: u64, total_nodes: usize) -> anyhow::Result<bool> {
   // TODO: filter connection to just write to storage node and replicas
   let mut vt_pairs = get_connections()
     .await
     .into_iter()
     .map(|(mut conn, node)| {
       let k = k.clone();
-      let v = v.clone();
+      let v = v.clone(); //we cannot do this - switch to bytes at some point
       async move {
         match conn
           .put(tonic::Request::new(PutRequest {
@@ -135,29 +128,25 @@ async fn request_write(k: String, v: Vec<u8>, t: u64) -> anyhow::Result<Vec<Node
     })
     .collect::<JoinSet<_>>();
 
-  let mut response_count = 0;
-  let mut responses = vec![];
-  while response_count < CONFIG.w
+  let mut responses: usize = 0;
+  while responses < total_nodes.div_ceil(2) // this should be half of total nodes
     && let Some(val) = vt_pairs.join_next().await
   {
     match val {
-      Ok(Ok((_resp, node))) => {
-        responses.push(node);
-        response_count += 1;
-      }
+      //the code for someone to return a value that isnt true doesnt exist
+      Ok(Ok(_)) => responses += 1,
       Ok(Err(e)) => tracing::error!("{}", e.to_string()),
       Err(e) => tracing::error!("join error??: {}", e.to_string()),
     }
   }
 
-  if response_count < CONFIG.w {
-    // TODO: what to do here?
-  }
-
-  Ok(responses)
+  // TODO: what to do here?
+  // adhi: answer: CA(P) THEOREM 😛😛😛😛😛😛 - NO AVAILABILITY UNDER NETWORK PARTITION - so don't
+  // ack the write
+  Ok(responses < total_nodes.div_ceil(2))
 }
 
-async fn get_connections() -> Vec<(DkvServiceClient<tonic::transport::Channel>, Node)> {
+async fn get_connections() -> Vec<(DkvServiceClient<tonic::transport::Channel>, Member)> {
   let mut handles = get_membership_list()
     .into_iter()
     .map(|node| async move { connect(node).await })
@@ -176,8 +165,8 @@ async fn get_connections() -> Vec<(DkvServiceClient<tonic::transport::Channel>, 
 }
 
 async fn connect(
-  node: Node,
-) -> anyhow::Result<(DkvServiceClient<tonic::transport::Channel>, Node)> {
+  node: Member,
+) -> anyhow::Result<(DkvServiceClient<tonic::transport::Channel>, Member)> {
   let uri = format!("http://{}:{}", node.ip.to_string(), node.port);
   tracing::debug!("trying to connect to {}", uri);
 
@@ -185,6 +174,7 @@ async fn connect(
     .http2_keep_alive_interval(ALIVE_INTERVAL)
     .keep_alive_timeout(ALIVE_TIMEOUT)
     .keep_alive_while_idle(true)
+    .connect_timeout(QUERY_DURATION)
     .connect()
     .await
   {
@@ -209,58 +199,41 @@ async fn connect(
   Ok((connection, node))
 }
 
-// returns max t from all vt pairs from majority of storage nodes
-// temporary value return type
-// i think this is not good
-async fn get(k: String) -> anyhow::Result<(Vec<u8>, u64)> {
-  // query all storage nodes
-  let entry = match request_get(k.clone()).await {
-    // variable names are bad here
-    Ok(resp) => {
-      if let Some(r) = resp {
-        r
-      } else {
-        bail!("no entry returned for key {}", k);
-      }
-    }
-    Err(_) => bail!("failed to ???"), // TODO
-  };
-
-  // return entry
-  Ok((entry.value, entry.timestamp))
-}
-
-// haven't really thought about the return type for this
+// haven't really thought about the return type for this - should just be an ACK
 // this should maybe print machine num, not ip
-pub async fn write(k: String, v_path: String) -> anyhow::Result<Vec<Node>> {
+pub async fn write(k: String, v_path: impl AsRef<Path>, config: Config) -> anyhow::Result<bool> {
   // get phase
-  let entry = match get(k.clone()).await {
-    Ok(res) => res,
-    Err(e) => bail!("failed to get latest entry for {}: {:?}", k, e),
-  };
-  let t = entry.1 + 1; // something something integer overflow
-  let v = match fs::read(v_path) {
-    Ok(bytes) => bytes,
-    Err(e) => bail!("failed to parse value into bytes: {:?}", e),
-  };
+  let entry = request_get(k.clone(), false, config.r)
+    .await?
+    .unwrap_or_default(); // if not existent - just use empty file and timestamp zero
+  let t = entry.timestamp + 1;
+  // something something integer overflow (adhi: panics in debug, wraps
+  // most of the time in release, dwai, its a u64)
+  let v = fs::read(v_path).await?;
 
   // set phase
   // read file at v and do something
-  request_write(k, v, t).await
+  request_write(k, v, t, config.total_nodes).await
 }
 
-// placeholder return type
-pub async fn read(k: String) -> anyhow::Result<Vec<u8>> {
+/// read from DB
+/// Ok(Some(val)) - value exists
+/// Ok(None) - no value for key
+/// Err(e) - error when trying to do something
+pub async fn read(k: String, config: Config) -> anyhow::Result<Option<Vec<u8>>> {
   // get phase
-  let entry = match get(k.clone()).await {
-    Ok(res) => res,
-    Err(e) => bail!("failed to get latest entry for {}: {:?}", k, e),
+  let entry = match request_get(k.clone(), true, config.total_nodes).await? {
+    Some(entry) => entry,
+    None => return Ok(None), // if there isnt anything when we read - its a valid ordering, also the
+                             // second phase is useless bc we'd be writing nothing for some key with
+                             // timestamp zero which is definitionally older than everything
   };
 
   // set phase
-  match request_write(k, entry.0.clone(), entry.1).await {
-    // TODO: cloning seems bad
-    Ok(_) => Ok(entry.0),
-    Err(e) => bail!("failed to request write: {}", e),
+  match request_write(k, entry.value.clone(), entry.timestamp, config.total_nodes).await {
+    // TODO: cloning seems bad - solved with bytes::Bytes again - theres some tech here
+    Ok(true) => Ok(Some(entry.value)),
+    Ok(false) => todo!("something??? when can this even happen"),
+    Err(e) => Err(anyhow!("failed to request write: {}", e)),
   }
 }

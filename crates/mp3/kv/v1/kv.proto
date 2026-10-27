@@ -8,10 +8,17 @@ service DKVService {
 
 message GetRequest {
   string key = 1;
+  // true if we want to get the value
+  bool value = 2;
 }
 
+//both values None when key not found
 message GetResponse {
-  bytes value = 1;
+  optional Entry entry = 1;
+}
+
+message Entry {
+  bytes value = 1; //just return empty value in the case where we dont want the value case - we dgaf - no reason to option this
   uint64 timestamp = 2;
 }
 
