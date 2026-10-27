@@ -1,3 +1,4 @@
+use crate::types::Entry;
 use anyhow::Result;
 use tokio::task::yield_now;
 use turso::{Builder, Connection, Database, transaction::TransactionBehavior};
@@ -20,11 +21,6 @@ pub struct Store {
   conn: Connection,
 }
 
-pub struct ValueTimestamp {
-  pub value: Vec<u8>,
-  pub timestamp: u64,
-}
-
 impl Store {
   pub async fn new(file_name: &str) -> Self {
     let db = Builder::new_local(file_name.into())
@@ -44,7 +40,7 @@ impl Store {
   }
 
   /// only put if timestamp is bigger? - requires mut bc of transaction concurrent
-  pub async fn put(&mut self, key: String, vt: ValueTimestamp) -> Result<()> {
+  pub async fn put(&mut self, key: String, vt: Entry) -> Result<()> {
     loop {
       let tx = self
         .conn
@@ -67,7 +63,7 @@ impl Store {
     }
   }
 
-  pub async fn get(&self, key: String) -> Result<Option<ValueTimestamp>> {
+  pub async fn get(&self, key: String) -> Result<Option<Entry>> {
     //no need for transactions here since its one operation - unless we want to also embed the
     //timestamp checking logic into this - but that seems not useful - maybe we will find out that
     //we make too many DB round trips or something
@@ -75,7 +71,7 @@ impl Store {
       Ok(row) => {
         let value = row.get(0)?;
         let timestamp = row.get(1)?;
-        Ok(Some(ValueTimestamp { value, timestamp }))
+        Ok(Some(Entry { value, timestamp }))
       }
       Err(turso::Error::QueryReturnedNoRows) => Ok(None),
       Err(e) => Err(e.into()),

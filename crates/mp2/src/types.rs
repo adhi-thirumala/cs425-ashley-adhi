@@ -8,7 +8,7 @@ pub(crate) mod health {
   tonic::include_proto!("health.v1");
 }
 
-#[derive(PartialEq, Eq, Hash, Clone, Copy)]
+#[derive(PartialEq, Eq, Hash, Clone, Copy, Debug)]
 pub struct Member {
   pub ip: IpAddr,
   pub port: u16,
