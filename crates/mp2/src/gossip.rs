@@ -1,8 +1,10 @@
 use std::error::Error;
 use std::net::IpAddr;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
 
 use crate::constants::{FAIL, GOSSIP, TIMEOUT};
 use crate::membership::MembershipListCommand;
@@ -83,14 +85,18 @@ pub async fn check_fail(
       health = new_health.context("closed membership list channel")?;
     }
     _ = sleep(FAIL) => {
-      if suspicion_enabled.load(Relaxed) {
+      let suspicion = suspicion_enabled.load(Relaxed);
+      if suspicion {
         tx.send(MembershipListCommand::MarkSus { member, health }).await?;
         info!("Node <{}, {}, {:?} marked as suspicious", member.ip, member.port, member.timestamp);
       } else {
         tx.send(MembershipListCommand::MarkDead { member, health }).await?;
         info!("Node <{}, {}, {:?} marked as failed", member.ip, member.port, member.timestamp);
       }
-
+        if TIMEOUT.is_zero() {
+          let new_health = health_update.recv().await;
+          health = new_health.context("closed membership list channel")?;
+        } else {
         select! {
           new_health = health_update.recv() => {
             health = new_health.context("closed membership list channel")?;
@@ -106,10 +112,11 @@ pub async fn check_fail(
               //    dead
               // 6. there is no check_fail task running for the node since it has joined.
               // 7. bad things happen
-              if !suspicion_enabled.load(Relaxed) {
+              if !suspicion {
                 delete!(tx, member, health);
               }
           }
+        }
         }
       }
     }
@@ -270,8 +277,12 @@ async fn contact_introducer(tx: Sender<MembershipListCommand>, introducer: Machi
 }
 
 async fn tell(uri: String, gossip_request: GossipRequest) -> anyhow::Result<()> {
-  let endpoint = Endpoint::from_shared(uri)?;
-  let mut connection = match endpoint.connect().await {
+  let endpoint = Endpoint::from_str(&uri)?;
+  let mut connection = match endpoint
+    .connect_timeout(Duration::from_secs(5))
+    .connect()
+    .await
+  {
     Ok(conn) => MembershipServiceClient::new(conn)
       .max_decoding_message_size(MAX_MESSAGE_SIZE)
       .max_encoding_message_size(MAX_MESSAGE_SIZE),
@@ -281,18 +292,14 @@ async fn tell(uri: String, gossip_request: GossipRequest) -> anyhow::Result<()> 
         tracing::error!("caused by {}", src);
         source = src.source();
       }
-      bail!(
-        "failed to make connection to {} with error {}",
-        endpoint.uri(),
-        e
-      );
+      bail!("failed to make connection to {} with error {}", uri, e);
     }
   };
 
   let _ = match connection.gossip(tonic::Request::new(gossip_request)).await {
     Ok(val) => val.into_inner(),
     Err(e) => {
-      bail!("failed to gossip to {} with error {}", endpoint.uri(), e)
+      bail!("failed to gossip to {} with error {}", uri, e)
     }
   };
 
