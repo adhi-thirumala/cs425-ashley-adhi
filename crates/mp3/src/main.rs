@@ -1,5 +1,8 @@
+use db::Store;
+
 mod db;
 
-fn main() {
-  println!("Hello, world!");
+#[tokio::main]
+async fn main() {
+  let store = Store::new("dkvs.db").await;
 }
