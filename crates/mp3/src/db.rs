@@ -1,5 +1,6 @@
 use crate::types::Entry;
 use anyhow::Result;
+use bytes::Bytes;
 use tokio::task::yield_now;
 use turso::{Builder, Connection, Database, transaction::TransactionBehavior};
 
@@ -47,7 +48,7 @@ impl Store {
         .transaction_with_behavior(TransactionBehavior::Concurrent)
         .await?;
       match tx
-        .execute(PUT, (key.as_str(), vt.value.as_slice(), vt.timestamp))
+        .execute(PUT, (key.as_str(), &vt.value[..], vt.timestamp))
         .await
         .and_then(|_| Ok(async { tx.commit().await }))?
         .await
@@ -69,9 +70,9 @@ impl Store {
     //we make too many DB round trips or something
     match self.conn.prepare_cached(GET).await?.query_row([key]).await {
       Ok(row) => {
-        let value = row.get(0)?;
+        let value: Vec<u8> = row.get(0)?;
         let timestamp = row.get(1)?;
-        Ok(Some(Entry { value, timestamp }))
+        Ok(Some(Entry { value: Bytes::from(value), timestamp }))
       }
       Err(turso::Error::QueryReturnedNoRows) => Ok(None),
       Err(e) => Err(e.into()),
