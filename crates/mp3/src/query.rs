@@ -11,6 +11,7 @@
 use crate::constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION};
 use crate::types::kv::dkv_service_client::DkvServiceClient;
 use crate::types::kv::{Entry, GetRequest, GetResponse, PutRequest};
+use crate::types::{Config, Consistency};
 
 use anyhow::{anyhow, bail};
 use dgroup_member::types::Member;
@@ -22,17 +23,6 @@ use tokio::task::JoinSet;
 use tonic::transport::Endpoint;
 
 // state that should be moved
-struct Config {
-  consistency: Consistency,
-  r: usize,
-  w: usize,
-  replication: usize,
-  total_nodes: usize,
-}
-enum Consistency {
-  Strong,
-  Eventual { read_repair: bool },
-}
 
 const CONFIG: Config = Config {
   consistency: Consistency::Strong,
@@ -43,14 +33,16 @@ const CONFIG: Config = Config {
 };
 
 // placeholder, import from somewhere else
-fn get_membership_list() -> Vec<Member> {
-  vec![]
-}
 
 // make it possible to request just timestamps and not values for a given key k? (DONE: adhi)
-async fn request_get(k: String, value: bool, total_nodes: usize) -> anyhow::Result<Option<Entry>> {
+async fn request_get(
+  k: String,
+  value: bool,
+  total_nodes: usize,
+  members: Vec<Member>,
+) -> anyhow::Result<Option<Entry>> {
   // TODO: filter connection to just query storage node and replicas
-  let mut vt_pairs = get_connections()
+  let mut vt_pairs = get_connections(members)
     .await
     .into_iter()
     .map(|(mut conn, node)| {
@@ -97,10 +89,16 @@ async fn request_get(k: String, value: bool, total_nodes: usize) -> anyhow::Resu
 }
 
 // TODO: replication
-// return vec of nodes that were written to i guess - no - we just need to return ack or no ack
-async fn request_write(k: String, v: Vec<u8>, t: u64, total_nodes: usize) -> anyhow::Result<bool> {
+// return vec of nodes that were written to i
+async fn request_write(
+  k: String,
+  v: Vec<u8>,
+  t: u64,
+  total_nodes: usize,
+  members: Vec<Member>,
+) -> anyhow::Result<Vec<Member>> {
   // TODO: filter connection to just write to storage node and replicas
-  let mut vt_pairs = get_connections()
+  let mut vt_pairs = get_connections(members)
     .await
     .into_iter()
     .map(|(mut conn, node)| {
@@ -128,13 +126,13 @@ async fn request_write(k: String, v: Vec<u8>, t: u64, total_nodes: usize) -> any
     })
     .collect::<JoinSet<_>>();
 
-  let mut responses: usize = 0;
-  while responses < total_nodes.div_ceil(2) // this should be half of total nodes
+  let mut responses: Vec<Member> = Vec::new();
+  while responses.len() < total_nodes.div_ceil(2) // this should be half of total nodes
     && let Some(val) = vt_pairs.join_next().await
   {
     match val {
       //the code for someone to return a value that isnt true doesnt exist
-      Ok(Ok(_)) => responses += 1,
+      Ok(Ok((_, value))) => responses.push(value),
       Ok(Err(e)) => tracing::error!("{}", e.to_string()),
       Err(e) => tracing::error!("join error??: {}", e.to_string()),
     }
@@ -143,11 +141,13 @@ async fn request_write(k: String, v: Vec<u8>, t: u64, total_nodes: usize) -> any
   // TODO: what to do here?
   // adhi: answer: CA(P) THEOREM 😛😛😛😛😛😛 - NO AVAILABILITY UNDER NETWORK PARTITION - so don't
   // ack the write
-  Ok(responses < total_nodes.div_ceil(2))
+  Ok(responses)
 }
 
-async fn get_connections() -> Vec<(DkvServiceClient<tonic::transport::Channel>, Member)> {
-  let mut handles = get_membership_list()
+async fn get_connections(
+  members: Vec<Member>,
+) -> Vec<(DkvServiceClient<tonic::transport::Channel>, Member)> {
+  let mut handles = members
     .into_iter()
     .map(|node| async move { connect(node).await })
     .collect::<JoinSet<_>>();
@@ -201,9 +201,14 @@ async fn connect(
 
 // haven't really thought about the return type for this - should just be an ACK
 // this should maybe print machine num, not ip
-pub async fn write(k: String, v_path: impl AsRef<Path>, config: Config) -> anyhow::Result<bool> {
+pub async fn write(
+  k: String,
+  v_path: impl AsRef<Path>,
+  config: Config,
+  members: Vec<Member>,
+) -> anyhow::Result<Option<Vec<Member>>> {
   // get phase
-  let entry = request_get(k.clone(), false, config.r)
+  let entry = request_get(k.clone(), false, config.r, members.clone())
     .await?
     .unwrap_or_default(); // if not existent - just use empty file and timestamp zero
   let t = entry.timestamp + 1;
@@ -213,16 +218,22 @@ pub async fn write(k: String, v_path: impl AsRef<Path>, config: Config) -> anyho
 
   // set phase
   // read file at v and do something
-  request_write(k, v, t, config.total_nodes).await
+  request_write(k, v, t, config.total_nodes, members)
+    .await
+    .map(|val| Some(val))
 }
 
 /// read from DB
 /// Ok(Some(val)) - value exists
 /// Ok(None) - no value for key
 /// Err(e) - error when trying to do something
-pub async fn read(k: String, config: Config) -> anyhow::Result<Option<Vec<u8>>> {
+pub async fn read(
+  k: String,
+  config: Config,
+  members: Vec<Member>,
+) -> anyhow::Result<Option<Vec<u8>>> {
   // get phase
-  let entry = match request_get(k.clone(), true, config.total_nodes).await? {
+  let entry = match request_get(k.clone(), true, config.total_nodes, members.clone()).await? {
     Some(entry) => entry,
     None => return Ok(None), // if there isnt anything when we read - its a valid ordering, also the
                              // second phase is useless bc we'd be writing nothing for some key with
@@ -230,10 +241,25 @@ pub async fn read(k: String, config: Config) -> anyhow::Result<Option<Vec<u8>>> 
   };
 
   // set phase
-  match request_write(k, entry.value.clone(), entry.timestamp, config.total_nodes).await {
+  match request_write(
+    k,
+    entry.value.clone(),
+    entry.timestamp,
+    config.total_nodes,
+    members,
+  )
+  .await
+  {
     // TODO: cloning seems bad - solved with bytes::Bytes again - theres some tech here
-    Ok(true) => Ok(Some(entry.value)),
-    Ok(false) => todo!("something??? when can this even happen"),
+    Ok(responses) => {
+      if responses.len() < config.total_nodes.div_ceil(2) {
+        bail!(
+          "failed to request write - failed to get over half of nodes - only got {} acks",
+          responses.len()
+        )
+      }
+      Ok(Some(entry.value))
+    }
     Err(e) => Err(anyhow!("failed to request write: {}", e)),
   }
 }
