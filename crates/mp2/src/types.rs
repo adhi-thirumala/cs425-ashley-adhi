@@ -2,7 +2,11 @@ use anyhow::{Result, anyhow};
 use append_only_vec::AppendOnlyVec;
 use chrono::{DateTime, Utc};
 use local_ip_address::local_ip;
-use std::{fmt, net::IpAddr, time::SystemTime};
+use std::{
+  fmt,
+  net::{IpAddr, SocketAddr},
+  time::SystemTime,
+};
 
 pub(crate) mod health {
   tonic::include_proto!("health.v1");
@@ -100,5 +104,11 @@ impl fmt::Display for SusList {
       )?)
     })?;
     Ok(())
+  }
+}
+
+impl Into<SocketAddr> for Member {
+  fn into(self) -> SocketAddr {
+    SocketAddr::new(self.ip, self.port)
   }
 }

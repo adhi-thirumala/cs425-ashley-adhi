@@ -7,56 +7,75 @@
 // - eventual consistency
 // - read repair
 
-use crate::constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION, SEED};
-use crate::types::Config;
-use crate::types::kv::dkv_service_client::DkvServiceClient;
-use crate::types::kv::{Entry, GetRequest, GetResponse, PutRequest};
-use crate::types::{Config, Consistency};
-
+use crate::{
+  constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION, SEED},
+  types::{
+    Config, Consistency,
+    kv::{Entry, GetRequest, PutRequest, dkv_service_client::DkvServiceClient},
+  },
+};
 use anyhow::{anyhow, bail};
 use bytes::Bytes;
+use dgroup_member::types::Member;
 use dshared::MAX_MESSAGE_SIZE;
-use std::error::Error;
-use std::path::Path;
-use std::sync::Arc;
-use tokio::fs;
-use tokio::task::JoinSet;
+use std::{collections::BTreeMap, error::Error, net::SocketAddr, path::Path, sync::Arc};
+use tokio::{fs, task::JoinSet};
 use tonic::transport::Endpoint;
 use xxhash_rust::xxh32::xxh32;
 
 // state that should be moved
-const CONFIG: Config = Config {
+/*
+static CONFIG: Config = Config {
   consistency: Consistency::Strong,
   r: 2,
   w: 2,
   replication: 5,
   total_nodes: 10,
 };
+*/
 // should probably move to some other common file
 fn hash(input: &str) -> u32 {
   xxh32(input.as_bytes(), SEED)
 }
 
-fn get_replicas(k: &String, config: &Config, members: Vec<Member>) -> Vec<Arc<str>> {
+fn get_replicas(
+  k: &String,
+  config: &Config,
+  ring: &BTreeMap<u32, Member>,
+  members: Vec<Member>,
+) -> anyhow::Result<Vec<Member>> {
   let k_hash = hash(&k);
-  config
-    .ring
+  let replicas = ring
     .range(k_hash..)
-    .chain(config.ring.range(..k_hash))
-    .map(|(_, addr)| addr.clone())
+    .chain(ring.range(..k_hash))
+    .map(|(_, member)| member.clone())
     .take(config.replication)
-    .collect::<Vec<_>>()
+    .filter(|member| {
+      for alive_member in members.iter() {
+        if alive_member.ip == member.ip && alive_member.port == member.port {
+          return true;
+        }
+      }
+      false
+    })
+    .collect::<Vec<_>>();
+  if replicas.len() < config.replication.div_ceil(2) {
+    bail!(
+      "failed to read value for key {k}. amt of alive replicas is {}, lower than minimum needed to ACK write",
+      replicas.len()
+    )
+  }
+  Ok(replicas)
 }
 
-// make it possible to request just timestamps and not values for a given key k? (DONE: adhi)
 async fn request_get(
   k: String,
   value: bool,
-  total_nodes: usize,
+  config: &Config,
   members: Vec<Member>,
+  ring: &BTreeMap<u32, Member>,
 ) -> anyhow::Result<Option<Entry>> {
-  // TODO: filter connection to just query storage node and replicas
-  let mut vt_pairs = get_connections(get_replicas(&k, config))
+  let mut vt_pairs = get_connections(get_replicas(&k, config, ring, members)?)
     .await
     .into_iter()
     .map(|(mut conn, node)| {
@@ -80,7 +99,7 @@ async fn request_get(
     .collect::<JoinSet<_>>();
 
   let mut results = Vec::with_capacity(config.r);
-  while results.len() < config.r
+  while results.len() < config.replication.div_ceil(2)
     && let Some(val) = vt_pairs.join_next().await
   {
     match val {
@@ -98,7 +117,12 @@ async fn request_get(
     results
       .into_iter()
       .filter_map(|get_response| get_response.entry)
-      .max_by_key(|get_response| get_response.timestamp),
+      .max_by(|a, b| {
+        a.timestamp
+          .cmp(&b.timestamp)
+          .then_with(|| a.addr.cmp(&b.addr))
+          .then_with(|| a.port.cmp(&b.port))
+      }),
   )
 }
 
@@ -106,32 +130,40 @@ async fn request_get(
 // return vec of nodes that were written to i
 async fn request_write(
   k: String,
-  v: Vec<u8>,
+  v: Bytes,
   t: u64,
-  total_nodes: usize,
+  config: &Config,
   members: Vec<Member>,
+  ring: &BTreeMap<u32, Member>,
 ) -> anyhow::Result<Vec<Member>> {
   // TODO: filter connection to just write to storage node and replicas
-  let mut vt_pairs = get_connections(get_replicas(&k, config))
+  let mut vt_pairs = get_connections(get_replicas(&k, &config, ring, members)?)
     .await
     .into_iter()
-    .map(|(mut conn, uri)| {
+    .map(|(mut conn, member)| {
       let k = k.clone();
       let v = v.clone();
+      let addr = config.ip.clone();
+      let port = config.port;
       async move {
         match conn
           .put(tonic::Request::new(PutRequest {
             key: k,
-            value: v,
-            timestamp: t,
+            entry: Some(Entry {
+              value: v.into(),
+              timestamp: t,
+              addr,
+              port,
+            }),
           }))
           .await
         {
-          Ok(val) => Ok((val, uri)),
+          Ok(val) => Ok((val, member)),
           Err(e) => {
             bail!(
-              "failed to make query to {} with error {}",
-              uri.to_string(),
+              "failed to make query to {}:{} with error {}",
+              member.ip.to_string(),
+              member.port,
               e.to_string()
             );
           }
@@ -141,12 +173,13 @@ async fn request_write(
     .collect::<JoinSet<_>>();
 
   let mut responses: Vec<Member> = Vec::new();
-  while responses.len() < total_nodes.div_ceil(2) // this should be half of total nodes
+  while responses.len() < config.replication.div_ceil(2) // this should be half of total nodes that
+                                                         // can contain the value
     && let Some(val) = vt_pairs.join_next().await
   {
     match val {
       //the code for someone to return a value that isnt true doesnt exist
-      Ok(Ok((_, value))) => responses.push(value),
+      Ok(Ok((_, member))) => responses.push(member),
       Ok(Err(e)) => tracing::error!("{}", e.to_string()),
       Err(e) => tracing::error!("join error??: {}", e.to_string()),
     }
@@ -158,8 +191,8 @@ async fn request_write(
 }
 
 async fn get_connections(
-  targets: Vec<Arc<str>>,
-) -> Vec<(DkvServiceClient<tonic::transport::Channel>, Arc<str>)> {
+  targets: Vec<Member>,
+) -> Vec<(DkvServiceClient<tonic::transport::Channel>, Member)> {
   let mut handles = targets
     .into_iter()
     .map(|uri| async move { connect(uri).await })
@@ -178,11 +211,11 @@ async fn get_connections(
 }
 
 async fn connect(
-  uri: Arc<str>,
-) -> anyhow::Result<(DkvServiceClient<tonic::transport::Channel>, Arc<str>)> {
-  tracing::debug!("trying to connect to {}", uri);
-
-  let connection = match Endpoint::from_shared(uri.to_string())?
+  member: Member,
+) -> anyhow::Result<(DkvServiceClient<tonic::transport::Channel>, Member)> {
+  tracing::debug!("trying to connect to {}:{}", member.ip, member.port);
+  let socket_addr: SocketAddr = member.into();
+  let connection = match Endpoint::from_shared(format!("http://{socket_addr}"))?
     .http2_keep_alive_interval(ALIVE_INTERVAL)
     .keep_alive_timeout(ALIVE_TIMEOUT)
     .keep_alive_while_idle(true)
@@ -200,27 +233,29 @@ async fn connect(
         source = src.source();
       }
       bail!(
-        "failed to make connection to {} with error {}",
-        uri,
+        "failed to make connection to {}:{} with error {}",
+        member.ip,
+        member.port,
         e.to_string()
       );
     }
   };
-  tracing::debug!("made connection to {}", uri);
+  tracing::debug!("made connection to {}:{}", member.ip, member.port);
 
-  Ok((connection, uri))
+  Ok((connection, member))
 }
 
 // haven't really thought about the return type for this - should just be an ACK
 // this should maybe print machine num, not ip
-pub async fn write(
+pub async fn write_linearizable(
   k: String,
   v_path: impl AsRef<Path>,
-  config: Config,
+  config: &Config,
   members: Vec<Member>,
+  ring: &BTreeMap<u32, Member>,
 ) -> anyhow::Result<Option<Vec<Member>>> {
   // get phase
-  let entry = request_get(k.clone(), false, config.r, members.clone())
+  let entry = request_get(k.clone(), false, config, members.clone(), ring)
     .await?
     .unwrap_or_default(); // if not existent - just use empty file and timestamp zero
   let t = entry.timestamp + 1;
@@ -228,7 +263,7 @@ pub async fn write(
 
   // set phase
   // read file at v and do something
-  request_write(k, v, t, config.total_nodes, members)
+  request_write(k, v.into(), t, config, members, ring)
     .await
     .map(|val| Some(val))
 }
@@ -237,13 +272,14 @@ pub async fn write(
 /// Ok(Some(val)) - value exists
 /// Ok(None) - no value for key
 /// Err(e) - error when trying to do something
-pub async fn read(
+pub async fn read_linearizable(
   k: String,
-  config: Config,
+  config: &Config,
   members: Vec<Member>,
-) -> anyhow::Result<Option<Vec<u8>>> {
+  ring: &BTreeMap<u32, Member>,
+) -> anyhow::Result<Option<Bytes>> {
   // get phase
-  let entry = match request_get(k.clone(), true, config.total_nodes, members.clone()).await? {
+  let entry = match request_get(k.clone(), true, &config, members.clone(), ring).await? {
     Some(entry) => entry,
     None => return Ok(None), // if there isnt anything when we read - its a valid ordering, also the
                              // second phase is useless bc we'd be writing nothing for some key with
@@ -255,14 +291,15 @@ pub async fn read(
     k,
     entry.value.clone(),
     entry.timestamp,
-    config.total_nodes,
+    config,
     members,
+    ring,
   )
   .await
   {
     // TODO: cloning seems bad - solved with bytes::Bytes again - theres some tech here
     Ok(responses) => {
-      if responses.len() < config.total_nodes.div_ceil(2) {
+      if responses.len() < config.replication.div_ceil(2) {
         bail!(
           "failed to request write - failed to get over half of nodes - only got {} acks",
           responses.len()

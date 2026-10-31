@@ -1,30 +1,33 @@
-use crate::types::Entry;
+use crate::types::{Entry, kv::GetResponse};
 use anyhow::Result;
 use bytes::Bytes;
 use tokio::task::yield_now;
-use turso::{Builder, Connection, Database, transaction::TransactionBehavior};
+use turso::{Builder, Database, transaction::TransactionBehavior};
 
 static SCHEMA: &str = "CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
     value BLOB,
-    time INT NOT NULL 
+    time INT NOT NULL,
+    last_ip TEXT NOT NULL,
+    last_port INT NOT NULL
 );";
 
-static PUT: &str = "INSERT INTO kv (key, value, time) VALUES (?1, ?2, ?3) 
+static PUT: &str = "INSERT INTO kv (key, value, time, last_ip, last_port) VALUES (?1, ?2, ?3, ?4, ?5) 
     ON CONFLICT (key) DO UPDATE
-    SET value = excluded.value, time = excluded.time 
-    WHERE excluded.time > kv.time;";
+    SET value = excluded.value, time = excluded.time, last_ip = excluded.last_ip, last_port = excluded.last_port
+    WHERE (excluded.time, excluded.last_ip, excluded.last_port) > (kv.time, kv.last_ip, kv.last_port);";
 
-static GET: &str = "SELECT (value, time) FROM kv WHERE key = ?1;";
+static GET: &str = "SELECT (value, time, last_ip, last_port) FROM kv WHERE key = ?1;";
+static GET_TIME: &str = "SELECT (time, last_ip, last_port) FROM kv WHERE key = ?1;";
 
 pub struct Store {
   db: Database,
-  conn: Connection,
 }
 
 impl Store {
   pub async fn new(file_name: &str) -> Self {
     let db = Builder::new_local(file_name.into())
+      .with_io("io_uring") //twk
       .build()
       .await
       .expect("failed to make database");
@@ -37,23 +40,22 @@ impl Store {
       .execute(SCHEMA, ())
       .await
       .expect("failed to initialize schema");
-    Self { db, conn }
+    Self { db }
   }
 
   /// only put if timestamp is bigger? - requires mut bc of transaction concurrent
-  pub async fn put(&mut self, key: String, vt: Entry) -> Result<()> {
+  pub async fn put(&self, key: &str, entry: &Entry) -> Result<()> {
+    let mut conn = self.db.connect()?;
     loop {
-      let tx = self
-        .conn
+      let tx = conn
         .transaction_with_behavior(TransactionBehavior::Concurrent)
         .await?;
       match tx
-        .execute(PUT, (key.as_str(), &vt.value[..], vt.timestamp))
+        .execute(PUT, (key, &entry.value[..], entry.timestamp))
         .await
-        .and_then(|_| Ok(async { tx.commit().await }))?
-        .await
+        .and_then(|_| Ok(async { tx.commit().await }))
       {
-        Ok(_) => return Ok(()),
+        Ok(val) => return Ok(val.await?),
         Err(e) if is_retryable(&e) => {
           yield_now().await;
         }
@@ -64,33 +66,56 @@ impl Store {
     }
   }
 
-  pub async fn get(&self, key: String) -> Result<Option<Entry>> {
+  pub async fn get(&self, key: &str) -> Result<GetResponse> {
     //no need for transactions here since its one operation - unless we want to also embed the
     //timestamp checking logic into this - but that seems not useful - maybe we will find out that
     //we make too many DB round trips or something
-    match self.conn.prepare_cached(GET).await?.query_row([key]).await {
-      Ok(row) => {
-        let value: Vec<u8> = row.get(0)?;
-        let timestamp = row.get(1)?;
-        Ok(Some(Entry { value: Bytes::from(value), timestamp }))
+    let conn = self.db.connect()?;
+    match conn.query(GET, [key]).await {
+      Ok(mut rows) => {
+        let row = rows.next().await?;
+        match row {
+          Some(row) => {
+            let value = row.get::<Vec<u8>>(0)?;
+            let timestamp = row.get(1)?;
+            let addr = row.get(2)?;
+            let port = row.get(3)?;
+            let entry = Some(Entry {
+              value: Bytes::from(value),
+              timestamp,
+              addr,
+              port,
+            });
+            Ok(GetResponse { entry })
+          }
+          None => Ok(GetResponse { entry: None }),
+        }
       }
-      Err(turso::Error::QueryReturnedNoRows) => Ok(None),
       Err(e) => Err(e.into()),
     }
   }
-}
-
-//db is clonable, connection should be remade - one connection per task bc one connection is also
-//one transaction
-impl Clone for Store {
-  fn clone(&self) -> Self {
-    let conn = self
-      .db
-      .connect()
-      .expect("failed to connect to database when cloning");
-    Self {
-      db: self.db.clone(),
-      conn,
+  pub async fn get_time(&self, key: &str) -> Result<GetResponse> {
+    let conn = self.db.connect()?;
+    match conn.query(GET_TIME, [key]).await {
+      Ok(mut rows) => {
+        let row = rows.next().await?;
+        match row {
+          Some(row) => {
+            let timestamp = row.get(0)?;
+            let addr = row.get(1)?;
+            let port = row.get(2)?;
+            let entry = Some(Entry {
+              value: Bytes::new(),
+              timestamp,
+              addr,
+              port,
+            });
+            Ok(GetResponse { entry })
+          }
+          None => Ok(GetResponse { entry: None }),
+        }
+      }
+      Err(e) => Err(e.into()),
     }
   }
 }
