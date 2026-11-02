@@ -10,7 +10,7 @@ pub use kv::Entry;
 // 3. construct config and namely the ring below
 // 4. and then yeah
 // what if we just hard code the list of nodes that should be there in some config - membership list
-// is just a question of what nodes are alive
+// is just a question of what nodes are alive - it's also a question of where they hash to
 #[derive(Clone)]
 pub(crate) struct Config {
   pub consistency: Consistency,

@@ -1,16 +1,11 @@
-//  NOT INCLUDED:
-// - handle get (serverside)
-// - handle write (serverside)
-
 // TODO:
-// - return nodes that ACK a write
 // - eventual consistency
 // - read repair
 
 use crate::{
   constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION, SEED},
   types::{
-    Config, Consistency,
+    Config,
     kv::{Entry, GetRequest, PutRequest, dkv_service_client::DkvServiceClient},
   },
 };
@@ -18,21 +13,11 @@ use anyhow::{anyhow, bail};
 use bytes::Bytes;
 use dgroup_member::types::Member;
 use dshared::MAX_MESSAGE_SIZE;
-use std::{collections::BTreeMap, error::Error, net::SocketAddr, path::Path, sync::Arc};
+use std::{collections::BTreeMap, error::Error, net::SocketAddr, path::Path};
 use tokio::{fs, task::JoinSet};
 use tonic::transport::Endpoint;
 use xxhash_rust::xxh32::xxh32;
 
-// state that should be moved
-/*
-static CONFIG: Config = Config {
-  consistency: Consistency::Strong,
-  r: 2,
-  w: 2,
-  replication: 5,
-  total_nodes: 10,
-};
-*/
 // should probably move to some other common file
 fn hash(input: &str) -> u32 {
   xxh32(input.as_bytes(), SEED)
@@ -126,8 +111,6 @@ async fn request_get(
   )
 }
 
-// TODO: replication
-// return vec of nodes that were written to i
 async fn request_write(
   k: String,
   v: Bytes,
@@ -136,7 +119,6 @@ async fn request_write(
   members: Vec<Member>,
   ring: &BTreeMap<u32, Member>,
 ) -> anyhow::Result<Vec<Member>> {
-  // TODO: filter connection to just write to storage node and replicas
   let mut vt_pairs = get_connections(get_replicas(&k, &config, ring, members)?)
     .await
     .into_iter()
@@ -245,8 +227,6 @@ async fn connect(
   Ok((connection, member))
 }
 
-// haven't really thought about the return type for this - should just be an ACK
-// this should maybe print machine num, not ip
 pub async fn write_linearizable(
   k: String,
   v_path: impl AsRef<Path>,
@@ -297,7 +277,6 @@ pub async fn read_linearizable(
   )
   .await
   {
-    // TODO: cloning seems bad - solved with bytes::Bytes again - theres some tech here
     Ok(responses) => {
       if responses.len() < config.replication.div_ceil(2) {
         bail!(
@@ -309,4 +288,57 @@ pub async fn read_linearizable(
     }
     Err(e) => Err(anyhow!("failed to request write: {}", e)),
   }
+}
+
+// TODO: double check
+// written from the heart
+pub async fn write_eventual(
+  k: String,
+  v_path: impl AsRef<Path>,
+  config: &Config,
+  members: Vec<Member>,
+  ring: &BTreeMap<u32, Member>,
+  timestamp: u64  // what's the origin of this magical value i wonder
+) -> anyhow::Result<Option<Vec<Member>>> {
+
+  // i think this already (or will eventually) asynchronously completes writes?
+  // actually maybe not
+  request_write(k, Bytes::from(fs::read(v_path).await?), timestamp, config, members, ring)
+    .await
+    .map(|val| Some(val))
+}
+
+// suspicious
+pub async fn read_eventual_no_rr(
+  k: String,
+  config: &Config,
+  members: Vec<Member>,
+  ring: &BTreeMap<u32, Member>,
+) -> anyhow::Result<Option<Bytes>> {
+  let entry = match request_get(k.clone(), true, &config, members.clone(), ring).await? {
+    Some(entry) => entry,
+    None => return Ok(None), // probably fix
+  };
+
+  Ok(Some(entry.value))
+}
+
+// suspicious
+pub async fn read_eventual_rr(
+  k: String,
+  config: &Config,
+  members: Vec<Member>,
+  ring: &BTreeMap<u32, Member>,
+) -> anyhow::Result<Option<Bytes>> {
+  // but this one needs to get from all
+  let entry = match request_get(k.clone(), true, &config, members.clone(), ring).await? {
+    Some(entry) => entry,
+    None => return Ok(None), // probably fix
+  };
+
+  // and then it needs to get the maximum and write it to all the other ones
+
+
+  // only then can it return the value
+  Ok(Some(entry.value))
 }

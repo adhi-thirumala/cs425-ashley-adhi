@@ -17,8 +17,8 @@ static PUT: &str = "INSERT INTO kv (key, value, time, last_ip, last_port) VALUES
     SET value = excluded.value, time = excluded.time, last_ip = excluded.last_ip, last_port = excluded.last_port
     WHERE (excluded.time, excluded.last_ip, excluded.last_port) > (kv.time, kv.last_ip, kv.last_port);";
 
-static GET: &str = "SELECT (value, time, last_ip, last_port) FROM kv WHERE key = ?1;";
-static GET_TIME: &str = "SELECT (time, last_ip, last_port) FROM kv WHERE key = ?1;";
+static GET: &str = "SELECT value, time, last_ip, last_port FROM kv WHERE key = ?1;";
+static GET_TIME: &str = "SELECT time, last_ip, last_port FROM kv WHERE key = ?1;";
 
 pub struct Store {
   db: Database,
@@ -51,7 +51,16 @@ impl Store {
         .transaction_with_behavior(TransactionBehavior::Concurrent)
         .await?;
       match tx
-        .execute(PUT, (key, &entry.value[..], entry.timestamp))
+        .execute(
+          PUT,
+          (
+            key,
+            &entry.value[..],
+            entry.timestamp,
+            entry.addr.clone(),
+            entry.port,
+          ),
+        )
         .await
         .and_then(|_| Ok(async { tx.commit().await }))
       {

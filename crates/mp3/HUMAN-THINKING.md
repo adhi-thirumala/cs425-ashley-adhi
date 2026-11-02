@@ -48,7 +48,7 @@ how is this implemented
 - "multi-writer atomic-register quorum protocol, such as the two-phase Attiya, Bar-Noy, and Dolev (ABD) algorithm"
 - linearizability checkers
 ### the actual algorithm explained by adhi at 4:00 am 
-stored as key, (value, (timestamp, id)
+stored as key, (value, (timestamp, id))
 timestamp is just a number we can just do addition here. we just need something that has a well ordering
 id is whatever the membership list gives us
 #### write(k, v)
@@ -72,17 +72,34 @@ if phase 2 says OK, return v from phase 1
 abstract out phase 1 (get phase) and phase 2 (set phase) into functions where get phase just returns biggest timestamp seen and set returns a Result<E>
 
 ## eventual no read repair
-write after read...
-
 - configurable R=2, W=2, r=5
 - "replicas that miss writes while down may remain stale after restarting"
+
+1. Send a put to all reachable replicas, 
+2. acknowledge after W distinct qualifying durable acknowledgments, 
+3. and continue asynchronous propagation after acknowledgment. 
+
+1. A get returns the most recent version of the key among its R distinct qualifying responses; if R cannot be reached, it does not report success. As in Cassandra, use timestamps for versioning and use the latest timestamp wins policy for resolving conflicts when there is more than one version for a key.
 
 ## eventual with read repair
 it makes sense in my mind
 
+1. The response to the client is sent once the get operation has received R qualifying responses, 
+2. but then the get must compare versions from all reachable replicas. This background comparison must discover the maximum version across these copies and repair stale or missing copies. 
+3. You must log the returned version, all reachable replicas, received responses from the reachable replicas, and any subsequent repair 
+
 do not implement:
 - background synchronization - what is this
 - hinted handoff
+
+### comparing and contrasting the eventual consistency configurations for my pea brain
+**on read**
+- suppose there are 5 nodes with R=2 and some other magic.  we read from S1 and S2 and get a value v with time t.  since it meets R, we return v.
+    - under eventual consistency without read repair, we do nothing more?
+    - under eventual consistency with read repair, we continue waiting for all replicas until we have gotten responses or timeouts from all of them.  we take the newest response from them with value v' and t' where (v', t') is not necessarily equal to (v, t).  then, we write (v', t') to all replicas.
+
+**on write**
+- suppose there are 5 nodes with W=2, N=3 and some other magic.  we write to and get ACKs from S1, S2, and S3.  under both modes, we send the value written to the client and, in the background, continue asychronous acknowledgement.  somehow, after timeout or whatever, the client should print the list of nodes that ACK'd the write
 
 # demo
 for each command, print terminal level messages at the initiating client that show when the command has been completed
