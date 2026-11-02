@@ -19,6 +19,31 @@ static PUT: &str = "INSERT INTO kv (key, value, time, last_ip, last_port) VALUES
 
 static GET: &str = "SELECT (value, time, last_ip, last_port) FROM kv WHERE key = ?1;";
 static GET_TIME: &str = "SELECT (time, last_ip, last_port) FROM kv WHERE key = ?1;";
+static CLEAR: &str = "DELETE FROM kv";
+
+macro_rules! concurrent {
+  ($db: expr, $sql: expr, $params: expr) => {
+    let mut conn = $db.connect()?;
+    loop {
+      let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Concurrent)
+        .await?;
+      match tx
+        .execute($sql, $params)
+        .await
+        .and_then(|_| Ok(async { tx.commit().await }))
+      {
+        Ok(val) => return Ok(val.await?),
+        Err(e) if is_retryable(&e) => {
+          yield_now().await;
+        }
+        Err(e) => {
+          return Err(e.into());
+        }
+      }
+    }
+  };
+}
 
 pub struct Store {
   db: Database,
@@ -45,25 +70,17 @@ impl Store {
 
   /// only put if timestamp is bigger? - requires mut bc of transaction concurrent
   pub async fn put(&self, key: &str, entry: &Entry) -> Result<()> {
-    let mut conn = self.db.connect()?;
-    loop {
-      let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Concurrent)
-        .await?;
-      match tx
-        .execute(PUT, (key, &entry.value[..], entry.timestamp))
-        .await
-        .and_then(|_| Ok(async { tx.commit().await }))
-      {
-        Ok(val) => return Ok(val.await?),
-        Err(e) if is_retryable(&e) => {
-          yield_now().await;
-        }
-        Err(e) => {
-          return Err(e.into());
-        }
-      }
-    }
+    concurrent!(
+      self.db,
+      PUT,
+      (
+        key,
+        &entry.value[..],
+        entry.timestamp,
+        &entry.addr[..],
+        entry.port
+      )
+    );
   }
 
   pub async fn get(&self, key: &str) -> Result<GetResponse> {
@@ -117,6 +134,9 @@ impl Store {
       }
       Err(e) => Err(e.into()),
     }
+  }
+  pub async fn clear(&self) -> Result<()> {
+    concurrent!(self.db, CLEAR, ());
   }
 }
 
