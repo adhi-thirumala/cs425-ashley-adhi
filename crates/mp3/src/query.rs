@@ -12,10 +12,15 @@ use crate::{
 use anyhow::{anyhow, bail};
 use bytes::Bytes;
 use dgroup_member::types::Member;
+<<<<<<< HEAD
 use dshared::MAX_MESSAGE_SIZE;
 use std::{collections::BTreeMap, error::Error, net::SocketAddr, path::Path};
+=======
+use dshared::{MAX_MESSAGE_SIZE, is_timeout};
+use std::{collections::BTreeMap, error::Error, net::SocketAddr, path::Path, sync::Arc};
+>>>>>>> refs/remotes/origin/main
 use tokio::{fs, task::JoinSet};
-use tonic::transport::Endpoint;
+use tonic::{Status, transport::Endpoint};
 use xxhash_rust::xxh32::xxh32;
 
 // should probably move to some other common file
@@ -71,6 +76,7 @@ async fn request_get(
           .await
         {
           Ok(val) => Ok(val),
+          //check timeout error
           Err(e) => {
             bail!(
               "failed to make query to {:?} with error {}",
@@ -83,7 +89,7 @@ async fn request_get(
     })
     .collect::<JoinSet<_>>();
 
-  let mut results = Vec::with_capacity(config.r);
+  let mut results = Vec::with_capacity(config.replication);
   while results.len() < config.replication.div_ceil(2)
     && let Some(val) = vt_pairs.join_next().await
   {
@@ -155,10 +161,7 @@ async fn request_write(
     .collect::<JoinSet<_>>();
 
   let mut responses: Vec<Member> = Vec::new();
-  while responses.len() < config.replication.div_ceil(2) // this should be half of total nodes that
-                                                         // can contain the value
-    && let Some(val) = vt_pairs.join_next().await
-  {
+  while let Some(val) = vt_pairs.join_next().await {
     match val {
       //the code for someone to return a value that isnt true doesnt exist
       Ok(Ok((_, member))) => responses.push(member),
