@@ -12,13 +12,8 @@ use crate::{
 use anyhow::{anyhow, bail};
 use bytes::Bytes;
 use dgroup_member::types::Member;
-<<<<<<< HEAD
-use dshared::MAX_MESSAGE_SIZE;
-use std::{collections::BTreeMap, error::Error, net::SocketAddr, path::Path};
-=======
 use dshared::{MAX_MESSAGE_SIZE, is_timeout};
 use std::{collections::BTreeMap, error::Error, net::SocketAddr, path::Path, sync::Arc};
->>>>>>> refs/remotes/origin/main
 use tokio::{fs, task::JoinSet};
 use tonic::{Status, transport::Endpoint};
 use xxhash_rust::xxh32::xxh32;
@@ -301,14 +296,20 @@ pub async fn write_eventual(
   config: &Config,
   members: Vec<Member>,
   ring: &BTreeMap<u32, Member>,
-  timestamp: u64  // what's the origin of this magical value i wonder
+  timestamp: u64, // what's the origin of this magical value i wonder
 ) -> anyhow::Result<Option<Vec<Member>>> {
-
   // i think this already (or will eventually) asynchronously completes writes?
   // actually maybe not
-  request_write(k, Bytes::from(fs::read(v_path).await?), timestamp, config, members, ring)
-    .await
-    .map(|val| Some(val))
+  request_write(
+    k,
+    Bytes::from(fs::read(v_path).await?),
+    timestamp,
+    config,
+    members,
+    ring,
+  )
+  .await
+  .map(|val| Some(val))
 }
 
 // suspicious
@@ -341,7 +342,7 @@ pub async fn read_eventual_rr(
 
   // and then it needs to get the maximum and write it to all the other ones
 
-
   // only then can it return the value
   Ok(Some(entry.value))
 }
+
