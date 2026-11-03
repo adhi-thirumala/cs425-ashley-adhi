@@ -23,23 +23,22 @@ static CLEAR: &str = "DELETE FROM kv";
 
 macro_rules! concurrent {
   ($db: expr, $sql: expr, $params: expr) => {
-    let mut conn = $db.connect()?;
     loop {
+      let mut conn = $db.connect()?;
       let tx = conn
         .transaction_with_behavior(TransactionBehavior::Concurrent)
         .await?;
-      match tx
+      let res = match tx
         .execute($sql, $params)
         .await
-        .and_then(|_| Ok(async { tx.commit().await }))
       {
-        Ok(val) => return Ok(val.await?),
-        Err(e) if is_retryable(&e) => {
-          yield_now().await;
-        }
-        Err(e) => {
-          return Err(e.into());
-        }
+        Ok(_) => tx.commit().await,
+        Err(e) => Err(e),
+      };
+      match res {
+        Ok(()) => return Ok(()),
+        Err(e) if is_retryable(&e) => yield_now().await,
+        Err(e) => return Err(e.into()),
       }
     }
   };
