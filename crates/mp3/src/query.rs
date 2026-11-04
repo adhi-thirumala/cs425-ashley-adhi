@@ -44,7 +44,7 @@ fn get_replicas(
       false
     })
     .collect::<Vec<_>>();
-  if replicas.len() < config.replication.div_ceil(2) {
+  if replicas.len() < (config.replication + 1).div_ceil(2) {
     bail!(
       "failed to read value for key {k}. amt of alive replicas is {}, lower than minimum needed to ACK write",
       replicas.len()
@@ -85,7 +85,7 @@ async fn request_get(
     .collect::<JoinSet<_>>();
 
   let mut results = Vec::with_capacity(config.replication);
-  while results.len() < config.replication.div_ceil(2)
+  while results.len() < (config.replication + 1).div_ceil(2)
     && let Some(val) = vt_pairs.join_next().await
   {
     match val {
@@ -156,7 +156,9 @@ async fn request_write(
     .collect::<JoinSet<_>>();
 
   let mut responses: Vec<Member> = Vec::new();
-  while let Some(val) = vt_pairs.join_next().await {
+  while responses.len() < (config.replication + 1).div_ceil(2)
+    && let Some(val) = vt_pairs.join_next().await
+  {
     match val {
       //the code for someone to return a value that isnt true doesnt exist
       Ok(Ok((_, member))) => responses.push(member),
@@ -164,6 +166,8 @@ async fn request_write(
       Err(e) => tracing::error!("join error??: {}", e.to_string()),
     }
   }
+  //tokio tasks are aborted when the joinset is dropped normally - just let the other ones continue
+  vt_pairs.detach_all();
 
   // adhi: answer: CA(P) THEOREM 😛😛😛😛😛😛 - NO AVAILABILITY UNDER NETWORK PARTITION - so don't
   // ack the write
@@ -276,9 +280,9 @@ pub async fn read_linearizable(
   .await
   {
     Ok(responses) => {
-      if responses.len() < config.replication.div_ceil(2) {
+      if responses.len() < (config.replication + 1).div_ceil(2) {
         bail!(
-          "failed to request write - failed to get over half of nodes - only got {} acks",
+          "failed to request write - failed to get over half of nodes - dkvs may be in an inconsistent state - only got {} acks",
           responses.len()
         )
       }
@@ -345,4 +349,3 @@ pub async fn read_eventual_rr(
   // only then can it return the value
   Ok(Some(entry.value))
 }
-
