@@ -6,7 +6,7 @@ use turso::{Builder, Database, transaction::TransactionBehavior};
 
 static SCHEMA: &str = "CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
-    value BLOB,
+    value BLOB NOT NULL,
     time INT NOT NULL,
     last_ip TEXT NOT NULL,
     last_port INT NOT NULL
@@ -28,10 +28,7 @@ macro_rules! concurrent {
       let tx = conn
         .transaction_with_behavior(TransactionBehavior::Concurrent)
         .await?;
-      let res = match tx
-        .execute($sql, $params)
-        .await
-      {
+      let res = match tx.execute($sql, $params).await {
         Ok(_) => tx.commit().await,
         Err(e) => Err(e),
       };
@@ -50,7 +47,7 @@ pub struct Store {
 
 impl Store {
   pub async fn new(file_name: &str) -> Self {
-    let db = Builder::new_local(file_name.into())
+    let db = Builder::new_local(file_name)
       .with_io("io_uring") //twk
       .build()
       .await
@@ -92,12 +89,12 @@ impl Store {
         let row = rows.next().await?;
         match row {
           Some(row) => {
-            let value = row.get::<Vec<u8>>(0)?;
+            let value = row.get::<Vec<_>>(0)?;
             let timestamp = row.get(1)?;
             let addr = row.get(2)?;
             let port = row.get(3)?;
             let entry = Some(Entry {
-              value: Bytes::from(value),
+              value: value.into(),
               timestamp,
               addr,
               port,
