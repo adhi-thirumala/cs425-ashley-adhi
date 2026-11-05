@@ -23,19 +23,11 @@ impl DkvService for DkvServer {
   ) -> Result<tonic::Response<GetResponse>, tonic::Status> {
     let request = request.into_inner();
     tracing::info!("received get request key {}", request.key);
-    let resp = if request.value {
-      self
-        .store
-        .get(&request.key, true)
-        .await
-        .map_err(|e| tonic::Status::internal(e.to_string()))?
-    } else {
-      self
-        .store
-        .get(&request.key, false)
-        .await
-        .map_err(|e| tonic::Status::internal(e.to_string()))?
-    };
+    let resp = self
+      .store
+      .get(&request.key, request.value)
+      .await
+      .map_err(|e| tonic::Status::internal(e.to_string()))?;
     tracing::info!("responded get key {} with value {:#?}", request.key, resp);
     Ok(resp.into())
   }
