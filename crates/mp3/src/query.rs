@@ -1,7 +1,3 @@
-// TODO:
-// - eventual consistency
-// - read repair
-
 use crate::{
   constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION, SEED},
   error::{DKVSError, NodeError, NodeResult, Op, Result},
@@ -10,7 +6,6 @@ use crate::{
     kv::{Entry, GetRequest, PutRequest, dkv_service_client::DkvServiceClient},
   },
 };
-use anyhow::{anyhow, bail};
 use bytes::Bytes;
 use dgroup_member::types::Member;
 use dshared::MAX_MESSAGE_SIZE;
@@ -18,11 +13,49 @@ use std::{
   collections::BTreeMap,
   error::Error,
   net::SocketAddr,
-  path::{Path, PathBuf},
+  path::PathBuf,
+  time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{fs, task::JoinSet};
 use tonic::transport::Endpoint;
 use xxhash_rust::xxh32::xxh32;
+
+pub async fn get(
+  k: String,
+  config: &Config,
+  members: Vec<Member>,
+  ring: &BTreeMap<u32, Member>,
+) -> Result<Option<Bytes>> {
+  match config.consistency {
+    crate::types::Consistency::Strong => read_linearizable(k, config, members, ring).await,
+    crate::types::Consistency::Eventual { read_repair, .. } => {
+      if read_repair {
+        read_eventual_rr(k, config, members, ring).await
+      } else {
+        read_eventual_no_rr(k, config, members, ring).await
+      }
+    }
+  }
+}
+
+pub async fn put(
+  k: String,
+  v_path: PathBuf,
+  config: &Config,
+  members: Vec<Member>,
+  ring: &BTreeMap<u32, Member>,
+) -> Result<Vec<Member>> {
+  match config.consistency {
+    crate::types::Consistency::Strong => write_linearizable(k, v_path, config, members, ring).await,
+    crate::types::Consistency::Eventual { .. } => {
+      let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock is stupid and went backwards so nuke all of it")
+        .as_nanos() as u64;
+      write_eventual(k, v_path, config, members, ring, timestamp).await
+    }
+  }
+}
 
 // should probably move to some other common file
 fn hash(input: &str) -> u32 {
@@ -53,9 +86,9 @@ fn get_replicas(
     .collect::<Vec<_>>();
   let needed = match config.consistency {
     crate::types::Consistency::Strong => (config.replication + 1).div_ceil(2),
-    crate::types::Consistency::Eventual { r, w, .. } => match op {
-      Op::Read => (r + 1).div_ceil(2),
-      Op::Write => (w + 1).div_ceil(2),
+    crate::types::Consistency::Eventual { .. } => match op {
+      Op::Read => (config.r + 1).div_ceil(2),
+      Op::Write => (config.w + 1).div_ceil(2),
     },
   };
   let conn_amount = replicas.len();
@@ -274,7 +307,7 @@ async fn connect(
   Ok((connection, member))
 }
 
-pub async fn write_linearizable(
+async fn write_linearizable(
   k: String,
   v_path: PathBuf,
   config: &Config,
@@ -303,7 +336,7 @@ pub async fn write_linearizable(
 /// Ok(Some(val)) - value exists
 /// Ok(None) - no value for key
 /// Err(e) - error when trying to do something
-pub async fn read_linearizable(
+async fn read_linearizable(
   k: String,
   config: &Config,
   members: Vec<Member>,
@@ -332,7 +365,7 @@ pub async fn read_linearizable(
 
 // TODO: double check
 // written from the heart
-pub async fn write_eventual(
+async fn write_eventual(
   k: String,
   v_path: PathBuf,
   config: &Config,
@@ -342,6 +375,7 @@ pub async fn write_eventual(
 ) -> Result<Vec<Member>> {
   // i think this already (or will eventually) asynchronously completes writes?
   // actually maybe not
+  // adhi - it will
   request_write(
     k,
     Bytes::from(fs::read(&v_path).await.map_err(|e| DKVSError::Io {
@@ -357,22 +391,19 @@ pub async fn write_eventual(
 }
 
 // suspicious
-pub async fn read_eventual_no_rr(
+async fn read_eventual_no_rr(
   k: String,
   config: &Config,
   members: Vec<Member>,
   ring: &BTreeMap<u32, Member>,
 ) -> Result<Option<Bytes>> {
-  let entry = match request_get(k.clone(), true, &config, members.clone(), ring).await? {
-    Some(entry) => entry,
-    None => return Ok(None), // probably fix
-  };
-
-  Ok(Some(entry.value))
+  request_get(k.clone(), true, &config, members.clone(), ring)
+    .await
+    .map(|result| result.map(|entry| entry.value))
 }
 
 // suspicious
-pub async fn read_eventual_rr(
+async fn read_eventual_rr(
   k: String,
   config: &Config,
   members: Vec<Member>,

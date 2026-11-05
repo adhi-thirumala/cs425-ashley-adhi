@@ -2,6 +2,9 @@ pub(crate) mod kv {
   tonic::include_proto!("kv.v1");
 }
 
+use std::collections::BTreeMap;
+
+use dgroup_member::types::Member;
 pub use kv::Entry;
 
 // in my mind, the start up process looks like:
@@ -13,18 +16,18 @@ pub use kv::Entry;
 // is just a question of what nodes are alive - it's also a question of where they hash to
 #[derive(Clone)]
 pub(crate) struct Config {
-  pub consistency: Consistency,
-  pub replication: usize,
-  pub ip: String,
-  pub port: u32,
+  pub(crate) consistency: Consistency,
+  pub(crate) replication: usize,
+  pub(crate) ip: String,
+  pub(crate) port: u32,
+  pub(crate) r: usize,
+  pub(crate) w: usize,
 }
 
 #[derive(Clone)]
 pub(crate) enum Consistency {
   Strong,
-  Eventual {
-    read_repair: bool,
-    r: usize,
-    w: usize,
-  },
+  Eventual { read_repair: bool },
 }
+
+pub(crate) type Ring = BTreeMap<u32, Member>;

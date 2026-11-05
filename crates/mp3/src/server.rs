@@ -1,16 +1,37 @@
+use arc_swap::ArcSwap;
+use dgroup_member::MembershipListCommand;
+use tokio::sync::{mpsc::Sender, oneshot};
+
 use crate::{
   db::Store,
-  types::kv::{GetRequest, GetResponse, PutRequest, PutResponse, dkv_service_server::DkvService},
+  types::{
+    Config, Consistency, Ring,
+    kv::{
+      GetRequest, GetResponse, Mode, ModeRequest, ModeResponse, MultiPutRequest, MultiPutResponse,
+      PutRequest, PutResponse, dkv_service_server::DkvService,
+    },
+  },
 };
 
 pub(crate) struct DkvServer {
   store: Store,
+  config: ArcSwap<Config>,
+  ring: Ring,
+  membership_list: Sender<MembershipListCommand>,
 }
 
 impl DkvServer {
-  async fn new(file_name: &str) -> Self {
+  async fn new(
+    file_name: &str,
+    config: ArcSwap<Config>,
+    ring: Ring,
+    membership_list: Sender<MembershipListCommand>,
+  ) -> Self {
     return Self {
       store: Store::new(file_name).await,
+      config,
+      ring,
+      membership_list,
     };
   }
 }
@@ -48,5 +69,38 @@ impl DkvService for DkvServer {
       .map_err(|e| tonic::Status::internal(e.to_string()))?;
     tracing::info!("responded get key {} with key {:#?}", request.key, entry);
     Ok(PutResponse { ack: true }.into())
+  }
+  async fn multi_put(
+    &self,
+    request: tonic::Request<MultiPutRequest>,
+  ) -> Result<tonic::Response<MultiPutResponse>, tonic::Status> {
+    let (sender, receiver) = oneshot::channel();
+    self
+      .membership_list
+      .send(MembershipListCommand::List(sender))
+      .await
+      .map_err(|e| {
+        tonic::Status::internal(format!("failed to get membership list with error {}", e))
+      })?;
+    let list = receiver.await.map_err(|e| {
+      tonic::Status::internal(format!("failed to get membership list with error {}", e))
+    })?;
+    Ok(MultiPutResponse { ack: true }.into())
+  }
+
+  async fn mode(
+    &self,
+    request: tonic::Request<ModeRequest>,
+  ) -> Result<tonic::Response<ModeResponse>, tonic::Status> {
+    let mut config = (**self.config.load()).clone();
+    config.consistency = match request.into_inner().mode() {
+      Mode::Unspecified => panic!("if we are stupid enough to do this crash everything"),
+      Mode::Strong => Consistency::Strong.into(),
+      Mode::Eventual => Consistency::Eventual { read_repair: false },
+      Mode::EventualRr => Consistency::Eventual { read_repair: true },
+    };
+    self.config.store(config.into());
+
+    Ok(ModeResponse { ack: true }.into())
   }
 }
