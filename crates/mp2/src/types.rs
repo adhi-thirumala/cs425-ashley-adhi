@@ -112,3 +112,9 @@ impl Into<SocketAddr> for Member {
     SocketAddr::new(self.ip, self.port)
   }
 }
+
+impl fmt::Display for Member {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    write!(f, "{}:{}", self.ip, self.port)
+  }
+}

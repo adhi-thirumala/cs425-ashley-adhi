@@ -2,6 +2,7 @@ use db::Store;
 
 mod constants;
 mod db;
+mod error;
 mod query;
 mod server;
 mod types;

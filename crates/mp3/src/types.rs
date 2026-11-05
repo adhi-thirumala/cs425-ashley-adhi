@@ -14,10 +14,7 @@ pub use kv::Entry;
 #[derive(Clone)]
 pub(crate) struct Config {
   pub consistency: Consistency,
-  pub r: usize,
-  pub w: usize,
   pub replication: usize,
-  pub total_nodes: usize,
   pub ip: String,
   pub port: u32,
 }
@@ -25,5 +22,9 @@ pub(crate) struct Config {
 #[derive(Clone)]
 pub(crate) enum Consistency {
   Strong,
-  Eventual { read_repair: bool },
+  Eventual {
+    read_repair: bool,
+    r: usize,
+    w: usize,
+  },
 }

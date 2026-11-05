@@ -20,6 +20,7 @@ prost-types = "0.14.4"
 rand = "0.10.3"
 serde = {version = "1.0.229", features = ["derive"]}
 shlex = "2.0.1"
+thiserror = "2.0.21"
 tokio = { version = "1", features = ["fs", "net", "process", "rt-multi-thread", "time"] }
 toml = "1.1.5"
 tonic = "0.14.6"

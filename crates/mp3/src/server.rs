@@ -26,13 +26,13 @@ impl DkvService for DkvServer {
     let resp = if request.value {
       self
         .store
-        .get(&request.key)
+        .get(&request.key, true)
         .await
         .map_err(|e| tonic::Status::internal(e.to_string()))?
     } else {
       self
         .store
-        .get_time(&request.key)
+        .get(&request.key, false)
         .await
         .map_err(|e| tonic::Status::internal(e.to_string()))?
     };
