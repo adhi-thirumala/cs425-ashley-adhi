@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::task::JoinSet;
 use tonic::transport::Endpoint;
-use xxhash_rust::xxh32::xxh32;
+use xxhash_rust::xxh3;
 
 /// read from DB
 /// Ok(Some(val)) - value exists
@@ -60,7 +60,7 @@ fn get_replicas(
   members: &Vec<Member>,
   op: Op,
 ) -> Result<(Vec<Member>, usize)> {
-  let k_hash = xxh32(k.as_bytes(), SEED);
+  let k_hash = xxh3_64(k.as_bytes(), SEED);
   let replicas = ring
     .range(k_hash..)
     .chain(ring.range(..k_hash))
@@ -379,7 +379,7 @@ async fn write_eventual(
   config: &Config,
   members: &Vec<Member>,
   ring: &Ring,
-  timestamp: u64, 
+  timestamp: u64,
 ) -> Result<Vec<Member>> {
   request_write(k, v, timestamp, config, members, ring).await
 }

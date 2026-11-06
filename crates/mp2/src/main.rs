@@ -7,7 +7,7 @@ use dgroup_member::{
   MembershipList, MembershipServer, MembershipServiceServer, SusList, constants::BUF_SIZE, gossip,
   types::Member,
 };
-use dshared::Machine;
+use dshared::{Machine, init_logging};
 use std::{
   net::{Ipv4Addr, SocketAddr::V4, SocketAddrV4},
   path::PathBuf,
@@ -18,12 +18,6 @@ use tokio::{
   sync::mpsc::{self},
 };
 use tonic::transport::Server;
-use tracing_subscriber::{
-  EnvFilter,
-  fmt::{self, time::ChronoLocal},
-  layer::SubscriberExt,
-  util::SubscriberInitExt,
-};
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -36,21 +30,6 @@ struct Args {
 
   #[arg(short, long)]
   config: PathBuf,
-}
-
-fn init_logging(machine_num: u8) {
-  let file_layer = fmt::layer()
-    .with_writer(tracing_appender::rolling::never(
-      ".",
-      format!("machine.{}.log", machine_num),
-    ))
-    .with_ansi(false)
-    .with_timer(ChronoLocal::rfc_3339());
-
-  tracing_subscriber::registry()
-    .with(EnvFilter::new("info"))
-    .with(file_layer)
-    .init();
 }
 
 #[tokio::main]

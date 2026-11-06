@@ -1,6 +1,13 @@
 use anyhow::Result;
 use serde::Deserialize;
 use std::path::Path;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{
+  EnvFilter,
+  fmt::{self, time::ChronoLocal},
+  layer::SubscriberExt,
+  registry,
+};
 
 #[macro_export]
 macro_rules! runtime {
@@ -31,4 +38,19 @@ pub struct Machine {
 pub async fn into_machines(path: impl AsRef<Path>) -> Result<Vec<Machine>> {
   let config: Config = toml::from_str(&tokio::fs::read_to_string(path).await?)?;
   Ok(config.machines)
+}
+
+pub fn init_logging(machine_num: u8) {
+  let file_layer = fmt::layer()
+    .with_writer(tracing_appender::rolling::never(
+      ".",
+      format!("machine.{}.log", machine_num),
+    ))
+    .with_ansi(false)
+    .with_timer(ChronoLocal::rfc_3339());
+
+  registry()
+    .with(EnvFilter::new("info"))
+    .with(file_layer)
+    .init();
 }

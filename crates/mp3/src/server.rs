@@ -15,10 +15,10 @@ use crate::{
 };
 
 pub(crate) struct DkvServer {
-  store: Store,
-  config: ArcSwap<Config>,
-  ring: Ring,
-  membership_list: Sender<MembershipListCommand>,
+  pub(crate) store: Store,
+  pub(crate) config: ArcSwap<Config>,
+  pub(crate) ring: Ring,
+  pub(crate) membership_list: Sender<MembershipListCommand>,
 }
 
 impl DkvServer {

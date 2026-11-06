@@ -2,10 +2,20 @@ pub(crate) mod kv {
   tonic::include_proto!("kv.v1");
 }
 
-use std::collections::BTreeMap;
+use std::{
+  collections::BTreeMap,
+  hash::{Hash, Hasher},
+  path::PathBuf,
+  time::SystemTime,
+};
 
+use anyhow::{anyhow, bail};
 use dgroup_member::types::Member;
+use dshared::into_machines;
+use hickory_resolver::Resolver;
 pub use kv::Entry;
+use tokio::task::JoinSet;
+use xxhash_rust::xxh3::Xxh3;
 
 // in my mind, the start up process looks like:
 // 1. run with args for whatever hard initial state
@@ -30,4 +40,48 @@ pub(crate) enum Consistency {
   Eventual { read_repair: bool },
 }
 
-pub(crate) type Ring = BTreeMap<u32, Member>;
+pub(crate) type Ring = BTreeMap<u64, Member>;
+
+pub async fn new_ring(path: PathBuf) -> anyhow::Result<Ring> {
+  let resolver = Resolver::builder_tokio()?.build()?;
+  let mut handles = into_machines(path)
+    .await?
+    .into_iter()
+    .map(|machine| {
+      let resolver = resolver.clone();
+      async move {
+        let ip = resolver
+          .lookup_ip(&machine.hostname)
+          .await
+          .map_err(|e| {
+            anyhow!(
+              "failed to resolve IP for hostname {} with error {}",
+              machine.hostname,
+              e.to_string()
+            )
+          })?
+          .iter()
+          .next()
+          .ok_or_else(|| anyhow!("no dns records found for {}", machine.hostname))?;
+        Ok::<_, anyhow::Error>(Member {
+          ip,
+          port: machine.port,
+          timestamp: SystemTime::now(),
+        })
+      }
+    })
+    .collect::<JoinSet<_>>();
+  let mut ring = Ring::new();
+  while let Some(member) = handles.join_next().await {
+    match member {
+      Ok(Ok(member)) => {
+        let mut hasher = Xxh3::default();
+        member.hash(&mut hasher);
+        ring.insert(hasher.finish(), member);
+      }
+      Ok(Err(e)) => tracing::error!("{}", e.to_string()),
+      Err(_) => tracing::error!("join error lmao"),
+    }
+  }
+  Ok(ring)
+}

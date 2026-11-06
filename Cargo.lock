@@ -929,7 +929,6 @@ dependencies = [
  "tonic-prost-build",
  "tower",
  "tracing",
- "tracing-appender",
  "tracing-subscriber",
 ]
 
@@ -1002,6 +1001,8 @@ dependencies = [
  "serde",
  "tokio",
  "toml",
+ "tracing-appender",
+ "tracing-subscriber",
 ]
 
 [[package]]
