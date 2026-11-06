@@ -170,41 +170,34 @@ async fn request_get(
       })
     }
   } else {
-    // can i put this in a function
-    match config.consistency {
-      crate::types::Consistency::Strong => (),
-      crate::types::Consistency::Eventual { read_repair, .. } => {
-        if read_repair {
-          tokio::spawn({
-            let mut results = results.clone();
-            let config = config.clone();
-            let ring = ring.clone();
-            let members = members.clone();
+    if let crate::types::Consistency::Eventual { read_repair: true } = config.consistency {
+      tokio::spawn({
+        let mut results = results.clone();
+        let config = config.clone();
+        let ring = ring.clone();
+        let members = members.clone();
 
-            async move {
-              while let Some(val) = vt_pairs.join_next().await {
-                match val {
-                  Ok(Ok(resp)) => results.push(resp.into_inner()),
-                  Ok(Err(e)) => tracing::error!("{e}"),
-                  Err(e) => {
-                    let error = NodeError::Join(e);
-                    tracing::error!("{error}");
-                  }
-                }
-              }
-              // maximum is None when there was nothing to read (not timeout or failed quorum)
-              // so we have nothing to read repair
-              if let Some(entry) = get_newest(results) {
-                match request_write(k, entry.value, entry.timestamp, &config, &members, &ring).await
-                {
-                  Ok(nodes) => tracing::info!("Nodes {nodes:?} acknowledged read repair"),
-                  Err(e) => tracing::error!("read repair had error {e}"),
-                }
+        async move {
+          while let Some(val) = vt_pairs.join_next().await {
+            match val {
+              Ok(Ok(resp)) => results.push(resp.into_inner()),
+              Ok(Err(e)) => tracing::error!("{e}"),
+              Err(e) => {
+                let error = NodeError::Join(e);
+                tracing::error!("{error}");
               }
             }
-          });
+          }
+          // maximum is None when there was nothing to read (not timeout or failed quorum)
+          // so we have nothing to read repair
+          if let Some(entry) = get_newest(results) {
+            match request_write(k, entry.value, entry.timestamp, &config, &members, &ring).await {
+              Ok(nodes) => tracing::info!("Nodes {nodes:?} acknowledged read repair"),
+              Err(e) => tracing::error!("read repair had error {e}"),
+            }
+          }
         }
-      }
+      });
     }
     Ok(get_newest(results))
   }
@@ -379,7 +372,7 @@ async fn write_eventual(
   config: &Config,
   members: &Vec<Member>,
   ring: &Ring,
-  timestamp: u64, 
+  timestamp: u64,
 ) -> Result<Vec<Member>> {
   request_write(k, v, timestamp, config, members, ring).await
 }
