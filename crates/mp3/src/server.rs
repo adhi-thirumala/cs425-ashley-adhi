@@ -21,22 +21,6 @@ pub(crate) struct DkvServer {
   pub(crate) membership_list: Sender<MembershipListCommand>,
 }
 
-impl DkvServer {
-  async fn new(
-    file_name: &str,
-    config: ArcSwap<Config>,
-    ring: Ring,
-    membership_list: Sender<MembershipListCommand>,
-  ) -> Self {
-    return Self {
-      store: Store::new(file_name).await,
-      config,
-      ring,
-      membership_list,
-    };
-  }
-}
-
 #[tonic::async_trait]
 impl DkvService for DkvServer {
   async fn get(

@@ -11,7 +11,9 @@ use arc_swap::ArcSwap;
 use atomic_float::AtomicF32;
 use clap::Parser;
 use db::Store;
-use dgroup_member::{MembershipServer, MembershipServiceServer, SusList, constants::BUF_SIZE};
+use dgroup_member::{
+  MembershipList, MembershipServer, MembershipServiceServer, SusList, constants::BUF_SIZE, gossip,
+};
 use dshared::{Machine, init_logging};
 use local_ip_address::local_ip;
 use server::DkvServer;
@@ -19,12 +21,22 @@ use std::{
   net::{Ipv4Addr, SocketAddrV4},
   path::PathBuf,
   sync::{Arc, atomic::AtomicBool},
+  time::Duration,
 };
 use tokio::{select, sync::mpsc};
 use tonic::transport::Server;
-use turso::core::alloc::Arc;
 
 use crate::types::{Config, kv::dkv_service_server::DkvServiceServer, new_ring};
+
+macro_rules! handle_result {
+  ($res: expr) => {
+    match $res {
+      Ok(Ok(_)) => (),
+      Ok(Err(e)) => tracing::error!("{e}"),
+      Err(e) => tracing::error!("{e}"),
+    }
+  };
+}
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -75,14 +87,15 @@ async fn main() -> anyhow::Result<()> {
   let sus_list = Arc::new(SusList {
     list: AppendOnlyVec::new(),
   });
-  let node_service = MembershipServer::new(
-    tx.clone(),
-    args.port,
-    suspicion_enabled.clone(),
-    drop_rate.clone(),
-  );
+
   let server = Server::builder()
-    .add_service(MembershipServiceServer::new(node_service))
+    .http2_keepalive_interval(Some(Duration::from_secs(10)))
+    .add_service(MembershipServiceServer::new(MembershipServer::new(
+      tx.clone(),
+      args.port,
+      suspicion_enabled.clone(),
+      drop_rate.clone(),
+    )))
     .add_service(DkvServiceServer::new(DkvServer {
       store: store,
       config: config,
@@ -94,13 +107,15 @@ async fn main() -> anyhow::Result<()> {
       args.port,
     )));
 
+  let gossiper = gossip(tx.clone(), introducer, Arc::new(false.into()));
+
   select! {
-      _ = tokio::spawn(server) => {
-
-      }
-      _ = stuff => {
-
-      }
+      result = tokio::spawn(server) => { handle_result!(result) }
+      result = tokio::spawn(gossiper) => { handle_result!(result) }
+      result = tokio::spawn(async move {
+          let mut membership_list = MembershipList::new(args.port, Arc::new(false.into()), sus_list);
+          membership_list.start(rx, tx.clone()).await
+      }) => { handle_result!(result) }
   }
 
   // race

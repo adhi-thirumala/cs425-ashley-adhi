@@ -1,5 +1,5 @@
 use crate::{
-  constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION, SEED},
+  constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION},
   error::{DKVSError, NodeError, NodeResult, Op, Result},
   types::{
     Config, Ring,

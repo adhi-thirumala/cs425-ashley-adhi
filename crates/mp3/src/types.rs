@@ -9,7 +9,7 @@ use std::{
   time::SystemTime,
 };
 
-use anyhow::{anyhow, bail};
+use anyhow::anyhow;
 use dgroup_member::types::Member;
 use dshared::into_machines;
 use hickory_resolver::Resolver;
