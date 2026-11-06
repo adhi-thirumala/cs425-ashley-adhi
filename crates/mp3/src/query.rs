@@ -40,13 +40,7 @@ pub async fn get(
 ) -> Result<Option<Bytes>> {
   match config.consistency {
     crate::types::Consistency::Strong => read_linearizable(k, config, members, ring).await,
-    crate::types::Consistency::Eventual { read_repair, .. } => {
-      if read_repair {
-        read_eventual_rr(k, config, members, ring).await
-      } else {
-        read_eventual_no_rr(k, config, members, ring).await
-      }
-    }
+    crate::types::Consistency::Eventual { .. } => read_eventual(k, config, members, ring).await,
   }
 }
 
@@ -69,11 +63,6 @@ pub async fn put(
   }
 }
 
-// should probably move to some other common file
-fn hash(input: &str) -> u32 {
-  xxh32(input.as_bytes(), SEED)
-}
-
 fn get_replicas(
   k: &String,
   config: &Config,
@@ -81,7 +70,7 @@ fn get_replicas(
   members: &Vec<Member>,
   op: Op,
 ) -> Result<(Vec<Member>, usize)> {
-  let k_hash = hash(&k);
+  let k_hash = xxh32(k.as_bytes(), SEED);
   let replicas = ring
     .range(k_hash..)
     .chain(ring.range(..k_hash))
@@ -121,9 +110,7 @@ async fn request_get(
   members: &Vec<Member>,
   ring: &BTreeMap<u32, Member>,
 ) -> Result<Option<Entry>> {
-  let pairs = get_replicas(&k, config, ring, &members, Op::Read)?;
-  let replicas = pairs.0;
-  let needed = pairs.1;
+  let (replicas, needed) = get_replicas(&k, config, ring, &members, Op::Read)?;
   let conn_amount = replicas.len();
   let mut vt_pairs = replicas
     .into_iter()
@@ -181,25 +168,18 @@ async fn request_get(
       })
     }
   } else {
-    // can it be, if eventual with read repair, spawn a tokio task (?) that
-    // 1. continues waiting and collecting the joinset futures
-    // 2. once has them all, excluding timeouts, takes the newest one
-    // 3. and write_request to relevant replicas (and then we ignore the result of it bc we don't gaf)
-    // as a consequence, we don't actually need read_eventual_rr (just read_eventual_no_rr -> read eventual is sufficient)
     // can i put this in a function
     match config.consistency {
       crate::types::Consistency::Strong => (),
       crate::types::Consistency::Eventual { read_repair, .. } => {
         if read_repair {
           tokio::spawn({
-            let mut results = results.clone(); // feels bad
-            // let errors = errors.clone();   // we're not doing anything with these errors anyway
+            let mut results = results.clone();
             let config = config.clone();
             let ring = ring.clone();
             let members = members.clone();
 
             async move {
-              // FYI: removed vec that stores errors
               while let Some(val) = vt_pairs.join_next().await {
                 match val {
                   Ok(Ok(resp)) => results.push(resp.into_inner()),
@@ -215,18 +195,15 @@ async fn request_get(
               if let Some(entry) = get_newest(results) {
                 match request_write(k, entry.value, entry.timestamp, &config, &members, &ring).await
                 {
-                  Ok(nodes) => tracing::info!("something"),
+                  Ok(nodes) => tracing::info!("Nodes {nodes:?} acknowledged read repair"),
                   Err(e) => tracing::error!("read repair had error {e}"),
                 }
               }
             }
           });
-
-          // don't need to await because it's a spawn
         }
       }
     }
-
     Ok(get_newest(results))
   }
 }
@@ -239,9 +216,7 @@ async fn request_write(
   members: &Vec<Member>,
   ring: &BTreeMap<u32, Member>,
 ) -> Result<Vec<Member>> {
-  let pairs = get_replicas(&k, &config, ring, members, Op::Write)?;
-  let replicas = pairs.0;
-  let needed = pairs.1;
+  let (replicas, needed) = get_replicas(&k, &config, ring, members, Op::Write)?;
   let conn_amount = replicas.len();
   let mut vt_pairs = replicas
     .into_iter()
@@ -411,19 +386,14 @@ async fn read_linearizable(
   Ok(Some(entry.value))
 }
 
-// TODO: double check
-// written from the heart
 async fn write_eventual(
   k: String,
   v_path: PathBuf,
   config: &Config,
   members: &Vec<Member>,
   ring: &BTreeMap<u32, Member>,
-  timestamp: u64, // what's the origin of this magical value i wonder
+  timestamp: u64,
 ) -> Result<Vec<Member>> {
-  // i think this already (or will eventually) asynchronously completes writes?
-  // actually maybe not
-  // adhi - it will
   request_write(
     k,
     Bytes::from(fs::read(&v_path).await.map_err(|e| DKVSError::Io {
@@ -438,8 +408,7 @@ async fn write_eventual(
   .await
 }
 
-// suspicious
-async fn read_eventual_no_rr(
+async fn read_eventual(
   k: String,
   config: &Config,
   members: &Vec<Member>,
@@ -448,23 +417,4 @@ async fn read_eventual_no_rr(
   request_get(k.clone(), true, &config, members, ring)
     .await
     .map(|result| result.map(|entry| entry.value))
-}
-
-// suspicious
-async fn read_eventual_rr(
-  k: String,
-  config: &Config,
-  members: &Vec<Member>,
-  ring: &BTreeMap<u32, Member>,
-) -> Result<Option<Bytes>> {
-  // but this one needs to get from all
-  let entry = match request_get(k.clone(), true, &config, members, ring).await? {
-    Some(entry) => entry,
-    None => return Ok(None), // probably fix
-  };
-
-  // and then it needs to get the maximum and write it to all the other ones
-
-  // only then can it return the value
-  Ok(Some(entry.value))
 }
