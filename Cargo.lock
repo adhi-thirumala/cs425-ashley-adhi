@@ -78,6 +78,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ansi-width"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90759a65f5178dbbd1b0eecc97b187996401bced0eb4a943d9ac6d7a6304d111"
+dependencies = [
+ "unicode-width 0.2.2",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -693,6 +702,7 @@ dependencies = [
  "crossterm_winapi",
  "derive_more",
  "document-features",
+ "futures-core",
  "mio",
  "parking_lot",
  "rustix 1.1.5",
@@ -909,7 +919,6 @@ dependencies = [
  "anyhow",
  "append-only-vec",
  "atomic_float",
- "bytes",
  "chrono",
  "clap",
  "dshared",
@@ -921,7 +930,6 @@ dependencies = [
  "rand 0.10.3",
  "reedline-repl-rs",
  "serde",
- "shlex 2.0.1",
  "tokio",
  "toml",
  "tonic",
@@ -929,7 +937,6 @@ dependencies = [
  "tonic-prost-build",
  "tower",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -952,28 +959,22 @@ dependencies = [
  "arc-swap",
  "atomic_float",
  "bytes",
- "chrono",
  "clap",
  "dgroup-member",
  "dshared",
  "hickory-resolver",
- "hyper-util",
  "local-ip-address",
  "prost",
  "prost-types",
  "rand 0.10.3",
- "serde",
- "shlex 2.0.1",
+ "rustyline-async",
  "thiserror",
  "tokio",
  "toml",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
- "tower",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
  "turso",
  "xxhash-rust",
 ]
@@ -1204,8 +1205,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
  "futures-core",
+ "futures-io",
  "futures-macro",
  "futures-task",
+ "memchr",
  "pin-project-lite",
  "slab",
 ]
@@ -2949,6 +2952,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "rustyline-async"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b76450411764ae23570aa50bae870dac68db933268df2ab3a577d641299d93a2"
+dependencies = [
+ "ansi-width",
+ "crossterm",
+ "futures-util",
+ "pin-project",
+ "thingbuf",
+ "thiserror",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3465,6 +3483,16 @@ dependencies = [
  "once_cell",
  "rustix 1.1.5",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "thingbuf"
+version = "0.1.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "662b54ef6f7b4e71f683dadc787bbb2d8e8ef2f91b682ebed3164a5a7abca905"
+dependencies = [
+ "parking_lot",
+ "pin-project",
 ]
 
 [[package]]

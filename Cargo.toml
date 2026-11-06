@@ -19,6 +19,7 @@ prost = "0.14.4"
 prost-types = "0.14.4"
 rand = "0.10.3"
 serde = {version = "1.0.229", features = ["derive"]}
+rustyline-async = "0.4.9"
 shlex = "2.0.1"
 thiserror = "2.0.21"
 tokio = { version = "1", features = ["fs", "net", "process", "rt-multi-thread", "time"] }
@@ -27,7 +28,7 @@ tonic = "0.14.6"
 tonic-prost = "0.14.6"
 tower = "0.5.3"
 tracing = "0.1.44"
-tracing-subscriber = "0.3.23"
+tracing-subscriber = { version = "0.3.23", features = ["chrono"] }
 tonic-prost-build = "0.14.6"
 turso = "0.8.3"
 tracing-appender = "0.2.5"

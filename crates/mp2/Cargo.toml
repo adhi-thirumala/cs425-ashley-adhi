@@ -7,21 +7,19 @@ edition = "2024"
 anyhow.workspace = true
 append-only-vec.workspace = true
 atomic_float.workspace = true
-bytes.workspace = true
 clap.workspace = true
 chrono.workspace = true
 hickory-resolver.workspace = true
 hyper-util.workspace = true
-prost.workspace = true
-prost-types.workspace = true
 serde.workspace = true
-shlex.workspace = true
 tokio.workspace = true
 tonic.workspace = true
-tonic-prost.workspace = true
 tower.workspace = true
 tracing.workspace = true
-tracing-subscriber = { workspace = true, features = ["chrono", "fmt", "env-filter"] }
+prost.workspace = true
+tonic-prost.workspace = true
+prost-types.workspace = true
+#tracing-subscriber = { workspace = true, features = ["chrono", "fmt", "env-filter"] }
 dshared.workspace = true
 rand.workspace = true
 local-ip-address.workspace = true
