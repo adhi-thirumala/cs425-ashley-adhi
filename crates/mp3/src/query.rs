@@ -12,25 +12,16 @@ use dshared::MAX_MESSAGE_SIZE;
 use std::{
   error::Error,
   net::SocketAddr,
-  path::PathBuf,
   time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::{fs, task::JoinSet};
+use tokio::task::JoinSet;
 use tonic::transport::Endpoint;
 use xxhash_rust::xxh32::xxh32;
 
-fn get_newest(results: Vec<GetResponse>) -> Option<Entry> {
-  results
-    .into_iter()
-    .filter_map(|get_response| get_response.entry)
-    .max_by(|a, b| {
-      a.timestamp
-        .cmp(&b.timestamp)
-        .then_with(|| a.addr.cmp(&b.addr))
-        .then_with(|| a.port.cmp(&b.port))
-    })
-}
-
+/// read from DB
+/// Ok(Some(val)) - value exists
+/// Ok(None) - no value for key
+/// Err(e) - error when trying to do something
 pub async fn get(
   k: String,
   config: &Config,
@@ -100,6 +91,18 @@ fn get_replicas(
     });
   }
   Ok((replicas, needed))
+}
+
+fn get_newest(results: Vec<GetResponse>) -> Option<Entry> {
+  results
+    .into_iter()
+    .filter_map(|get_response| get_response.entry)
+    .max_by(|a, b| {
+      a.timestamp
+        .cmp(&b.timestamp)
+        .then_with(|| a.addr.cmp(&b.addr))
+        .then_with(|| a.port.cmp(&b.port))
+    })
 }
 
 async fn request_get(
@@ -342,21 +345,15 @@ async fn write_linearizable(
     .unwrap_or_default(); // if not existent - just use empty file and timestamp zero
   let t = entry.timestamp + 1;
   // set phase
-  // read file at v and do something
   request_write(k, v, t, config, members, ring).await
 }
 
-/// read from DB
-/// Ok(Some(val)) - value exists
-/// Ok(None) - no value for key
-/// Err(e) - error when trying to do something
 async fn read_linearizable(
   k: String,
   config: &Config,
   members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Option<Bytes>> {
-  // get phase
   let entry = match request_get(k.clone(), true, &config, members, ring).await? {
     Some(entry) => entry,
     None => return Ok(None), // if there isnt anything when we read - its a valid ordering, also the
@@ -364,7 +361,6 @@ async fn read_linearizable(
                              // timestamp zero which is definitionally older than everything
   };
 
-  // set phase
   request_write(
     k,
     entry.value.clone(),
@@ -383,11 +379,8 @@ async fn write_eventual(
   config: &Config,
   members: &Vec<Member>,
   ring: &Ring,
-  timestamp: u64, // what's the origin of this magical value i wonder
+  timestamp: u64, 
 ) -> Result<Vec<Member>> {
-  // i think this already (or will eventually) asynchronously completes writes?
-  // actually maybe not
-  // adhi - it will
   request_write(k, v, timestamp, config, members, ring).await
 }
 
