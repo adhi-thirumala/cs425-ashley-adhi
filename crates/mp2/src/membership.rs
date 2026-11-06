@@ -54,6 +54,9 @@ pub enum MembershipListCommand {
     sender: oneshot::Sender<GossipRequest>,
     increment: bool,
   },
+  AliveListMembers {
+    sender: oneshot::Sender<Vec<Member>>,
+  },
   List(oneshot::Sender<GossipRequest>),
   ConfigList(oneshot::Sender<Vec<MembershipServiceClient<Channel>>>),
   Increment,
@@ -123,6 +126,9 @@ impl MembershipList {
           .send(self.list())
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
         MembershipListCommand::MarkSus { member, health } => self.mark_sus(member, health),
+        MembershipListCommand::AliveListMembers { sender } => sender
+          .send(self.alive_list_machines())
+          .map_err(|_| anyhow!("failed to send back to request caller"))?,
       };
     }
   }
@@ -227,6 +233,18 @@ impl MembershipList {
       addr: Some(self.me.ip.into()),
     });
     GossipRequest { nodes }
+  }
+
+  fn alive_list_machines(&self) -> Vec<Member> {
+    let mut nodes = self
+      .arr
+      .iter()
+      .filter(|val| val.1.sus == Status::Alive)
+      .map(|val| val.0)
+      .collect::<Vec<_>>();
+    //push self
+    nodes.push(self.me);
+    nodes
   }
 
   // it turns out we should not disseminate failure messages, and only disseminate alive and suspicion
