@@ -10,7 +10,6 @@ use bytes::Bytes;
 use dgroup_member::types::Member;
 use dshared::MAX_MESSAGE_SIZE;
 use std::{
-  collections::BTreeMap,
   error::Error,
   net::SocketAddr,
   path::PathBuf,
@@ -35,8 +34,8 @@ fn get_newest(results: Vec<GetResponse>) -> Option<Entry> {
 pub async fn get(
   k: String,
   config: &Config,
-  members: &Vec<Member>,
-  ring: &BTreeMap<u32, Member>,
+  members: Vec<Member>,
+  ring: &Ring,
 ) -> Result<Option<Bytes>> {
   match config.consistency {
     crate::types::Consistency::Strong => read_linearizable(k, config, members, ring).await,
@@ -46,19 +45,19 @@ pub async fn get(
 
 pub async fn put(
   k: String,
-  v_path: PathBuf,
+  v: Bytes,
   config: &Config,
-  members: &Vec<Member>,
-  ring: &BTreeMap<u32, Member>,
+  members: Vec<Member>,
+  ring: &Ring,
 ) -> Result<Vec<Member>> {
   match config.consistency {
-    crate::types::Consistency::Strong => write_linearizable(k, v_path, config, members, ring).await,
+    crate::types::Consistency::Strong => write_linearizable(k, v, config, members, ring).await,
     crate::types::Consistency::Eventual { .. } => {
       let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("clock is stupid and went backwards so nuke all of it")
         .as_nanos() as u64;
-      write_eventual(k, v_path, config, members, ring, timestamp).await
+      write_eventual(k, v, config, members, ring, timestamp).await
     }
   }
 }
@@ -66,8 +65,8 @@ pub async fn put(
 fn get_replicas(
   k: &String,
   config: &Config,
-  ring: &BTreeMap<u32, Member>,
-  members: &Vec<Member>,
+  ring: &Ring,
+  members: Vec<Member>,
   op: Op,
 ) -> Result<(Vec<Member>, usize)> {
   let k_hash = xxh32(k.as_bytes(), SEED);
@@ -107,8 +106,8 @@ async fn request_get(
   k: String,
   value: bool,
   config: &Config,
-  members: &Vec<Member>,
-  ring: &BTreeMap<u32, Member>,
+  members: Vec<Member>,
+  ring: &Ring,
 ) -> Result<Option<Entry>> {
   let (replicas, needed) = get_replicas(&k, config, ring, &members, Op::Read)?;
   let conn_amount = replicas.len();
@@ -213,8 +212,8 @@ async fn request_write(
   v: Bytes,
   t: u64,
   config: &Config,
-  members: &Vec<Member>,
-  ring: &BTreeMap<u32, Member>,
+  members: Vec<Member>,
+  ring: &Ring,
 ) -> Result<Vec<Member>> {
   let (replicas, needed) = get_replicas(&k, &config, ring, members, Op::Write)?;
   let conn_amount = replicas.len();
@@ -332,24 +331,16 @@ async fn connect(
 
 async fn write_linearizable(
   k: String,
-  v_path: PathBuf,
+  v: Bytes,
   config: &Config,
-  members: &Vec<Member>,
-  ring: &BTreeMap<u32, Member>,
+  members: Vec<Member>,
+  ring: &Ring,
 ) -> Result<Vec<Member>> {
   // get phase
   let entry = request_get(k.clone(), false, config, members, ring)
     .await?
     .unwrap_or_default(); // if not existent - just use empty file and timestamp zero
   let t = entry.timestamp + 1;
-  let v = fs::read(&v_path)
-    .await
-    .map_err(|e| DKVSError::Io {
-      path: v_path,
-      source: e,
-    })?
-    .into();
-
   // set phase
   // read file at v and do something
   request_write(k, v, t, config, members, ring).await
@@ -362,8 +353,8 @@ async fn write_linearizable(
 async fn read_linearizable(
   k: String,
   config: &Config,
-  members: &Vec<Member>,
-  ring: &BTreeMap<u32, Member>,
+  members: Vec<Member>,
+  ring: &Ring,
 ) -> Result<Option<Bytes>> {
   // get phase
   let entry = match request_get(k.clone(), true, &config, members, ring).await? {
@@ -388,31 +379,23 @@ async fn read_linearizable(
 
 async fn write_eventual(
   k: String,
-  v_path: PathBuf,
+  v: Bytes,
   config: &Config,
-  members: &Vec<Member>,
-  ring: &BTreeMap<u32, Member>,
-  timestamp: u64,
+  members: Vec<Member>,
+  ring: &Ring,
+  timestamp: u64, // what's the origin of this magical value i wonder
 ) -> Result<Vec<Member>> {
-  request_write(
-    k,
-    Bytes::from(fs::read(&v_path).await.map_err(|e| DKVSError::Io {
-      path: v_path,
-      source: e,
-    })?),
-    timestamp,
-    config,
-    members,
-    ring,
-  )
-  .await
+  // i think this already (or will eventually) asynchronously completes writes?
+  // actually maybe not
+  // adhi - it will
+  request_write(k, v, timestamp, config, members, ring).await
 }
 
 async fn read_eventual(
   k: String,
   config: &Config,
-  members: &Vec<Member>,
-  ring: &BTreeMap<u32, Member>,
+  members: Vec<Member>,
+  ring: &Ring,
 ) -> Result<Option<Bytes>> {
   request_get(k.clone(), true, &config, members, ring)
     .await

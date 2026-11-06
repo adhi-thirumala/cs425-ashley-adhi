@@ -4,6 +4,7 @@ use tokio::sync::{mpsc::Sender, oneshot};
 
 use crate::{
   db::Store,
+  query::put,
   types::{
     Config, Consistency, Ring,
     kv::{
@@ -77,14 +78,23 @@ impl DkvService for DkvServer {
     let (sender, receiver) = oneshot::channel();
     self
       .membership_list
-      .send(MembershipListCommand::List(sender))
+      .send(MembershipListCommand::AliveListMembers { sender })
       .await
       .map_err(|e| {
         tonic::Status::internal(format!("failed to get membership list with error {}", e))
       })?;
-    let list = receiver.await.map_err(|e| {
-      tonic::Status::internal(format!("failed to get membership list with error {}", e))
-    })?;
+    let request = request.into_inner();
+    put(
+      request.key,
+      rand::random_iter::<u8>().take(1024).collect(),
+      &self.config.load_full(),
+      receiver.await.map_err(|e| {
+        tonic::Status::internal(format!("failed to get membership list with error {}", e))
+      })?,
+      &self.ring,
+    )
+    .await
+    .map_err(|e| tonic::Status::internal(e.to_string()))?;
     Ok(MultiPutResponse { ack: true }.into())
   }
 
