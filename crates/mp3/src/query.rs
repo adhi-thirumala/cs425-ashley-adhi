@@ -2,7 +2,7 @@ use crate::{
   constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION, SEED},
   error::{DKVSError, NodeError, NodeResult, Op, Result},
   types::{
-    Config,
+    Config, Ring,
     kv::{Entry, GetRequest, GetResponse, PutRequest, dkv_service_client::DkvServiceClient},
   },
 };
@@ -34,7 +34,7 @@ fn get_newest(results: Vec<GetResponse>) -> Option<Entry> {
 pub async fn get(
   k: String,
   config: &Config,
-  members: Vec<Member>,
+  members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Option<Bytes>> {
   match config.consistency {
@@ -53,7 +53,7 @@ pub async fn put(
   k: String,
   v: Bytes,
   config: &Config,
-  members: Vec<Member>,
+  members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Vec<Member>> {
   match config.consistency {
@@ -77,7 +77,7 @@ fn get_replicas(
   k: &String,
   config: &Config,
   ring: &Ring,
-  members: Vec<Member>,
+  members: &Vec<Member>,
   op: Op,
 ) -> Result<(Vec<Member>, usize)> {
   let k_hash = hash(&k);
@@ -117,7 +117,7 @@ async fn request_get(
   k: String,
   value: bool,
   config: &Config,
-  members: Vec<Member>,
+  members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Option<Entry>> {
   let pairs = get_replicas(&k, config, ring, &members, Op::Read)?;
@@ -235,7 +235,7 @@ async fn request_write(
   v: Bytes,
   t: u64,
   config: &Config,
-  members: Vec<Member>,
+  members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Vec<Member>> {
   let pairs = get_replicas(&k, &config, ring, members, Op::Write)?;
@@ -358,7 +358,7 @@ async fn write_linearizable(
   k: String,
   v: Bytes,
   config: &Config,
-  members: Vec<Member>,
+  members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Vec<Member>> {
   // get phase
@@ -378,7 +378,7 @@ async fn write_linearizable(
 async fn read_linearizable(
   k: String,
   config: &Config,
-  members: Vec<Member>,
+  members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Option<Bytes>> {
   // get phase
@@ -408,7 +408,7 @@ async fn write_eventual(
   k: String,
   v: Bytes,
   config: &Config,
-  members: Vec<Member>,
+  members: &Vec<Member>,
   ring: &Ring,
   timestamp: u64, // what's the origin of this magical value i wonder
 ) -> Result<Vec<Member>> {
@@ -422,7 +422,7 @@ async fn write_eventual(
 async fn read_eventual_no_rr(
   k: String,
   config: &Config,
-  members: Vec<Member>,
+  members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Option<Bytes>> {
   request_get(k.clone(), true, &config, members, ring)
@@ -434,7 +434,7 @@ async fn read_eventual_no_rr(
 async fn read_eventual_rr(
   k: String,
   config: &Config,
-  members: Vec<Member>,
+  members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Option<Bytes>> {
   // but this one needs to get from all

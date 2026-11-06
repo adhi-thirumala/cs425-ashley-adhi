@@ -88,7 +88,7 @@ impl DkvService for DkvServer {
       request.key,
       rand::random_iter::<u8>().take(1024).collect(),
       &self.config.load_full(),
-      receiver.await.map_err(|e| {
+      &receiver.await.map_err(|e| {
         tonic::Status::internal(format!("failed to get membership list with error {}", e))
       })?,
       &self.ring,
@@ -110,7 +110,11 @@ impl DkvService for DkvServer {
       Mode::EventualRr => Consistency::Eventual { read_repair: true },
     };
     self.config.store(config.into());
-
+    self
+      .store
+      .clear()
+      .await
+      .map_err(|e| tonic::Status::internal(e.to_string()))?;
     Ok(ModeResponse { ack: true }.into())
   }
 }
