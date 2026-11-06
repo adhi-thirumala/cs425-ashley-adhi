@@ -2,8 +2,8 @@ use crate::{
   constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION, SEED},
   error::{DKVSError, NodeError, NodeResult, Op, Result},
   types::{
-    Config, Ring,
-    kv::{Entry, GetRequest, PutRequest, dkv_service_client::DkvServiceClient},
+    Config,
+    kv::{Entry, GetRequest, GetResponse, PutRequest, dkv_service_client::DkvServiceClient},
   },
 };
 use bytes::Bytes;
@@ -18,6 +18,18 @@ use std::{
 use tokio::{fs, task::JoinSet};
 use tonic::transport::Endpoint;
 use xxhash_rust::xxh32::xxh32;
+
+fn get_newest(results: Vec<GetResponse>) -> Option<Entry> {
+  results
+    .into_iter()
+    .filter_map(|get_response| get_response.entry)
+    .max_by(|a, b| {
+      a.timestamp
+        .cmp(&b.timestamp)
+        .then_with(|| a.addr.cmp(&b.addr))
+        .then_with(|| a.port.cmp(&b.port))
+    })
+}
 
 pub async fn get(
   k: String,
@@ -108,7 +120,7 @@ async fn request_get(
   members: Vec<Member>,
   ring: &Ring,
 ) -> Result<Option<Entry>> {
-  let pairs = get_replicas(&k, config, ring, members, Op::Read)?;
+  let pairs = get_replicas(&k, config, ring, &members, Op::Read)?;
   let replicas = pairs.0;
   let needed = pairs.1;
   let conn_amount = replicas.len();
@@ -168,17 +180,53 @@ async fn request_get(
       })
     }
   } else {
-    Ok(
-      results
-        .into_iter()
-        .filter_map(|get_response| get_response.entry)
-        .max_by(|a, b| {
-          a.timestamp
-            .cmp(&b.timestamp)
-            .then_with(|| a.addr.cmp(&b.addr))
-            .then_with(|| a.port.cmp(&b.port))
-        }),
-    )
+    // can it be, if eventual with read repair, spawn a tokio task (?) that
+    // 1. continues waiting and collecting the joinset futures
+    // 2. once has them all, excluding timeouts, takes the newest one
+    // 3. and write_request to relevant replicas (and then we ignore the result of it bc we don't gaf)
+    // as a consequence, we don't actually need read_eventual_rr (just read_eventual_no_rr -> read eventual is sufficient)
+    // can i put this in a function
+    match config.consistency {
+      crate::types::Consistency::Strong => (),
+      crate::types::Consistency::Eventual { read_repair, .. } => {
+        if read_repair {
+          tokio::spawn({
+            let mut results = results.clone(); // feels bad
+            // let errors = errors.clone();   // we're not doing anything with these errors anyway
+            let config = config.clone();
+            let ring = ring.clone();
+            let members = members.clone();
+
+            async move {
+              // FYI: removed vec that stores errors
+              while let Some(val) = vt_pairs.join_next().await {
+                match val {
+                  Ok(Ok(resp)) => results.push(resp.into_inner()),
+                  Ok(Err(e)) => tracing::error!("{e}"),
+                  Err(e) => {
+                    let error = NodeError::Join(e);
+                    tracing::error!("{error}");
+                  }
+                }
+              }
+              // maximum is None when there was nothing to read (not timeout or failed quorum)
+              // so we have nothing to read repair
+              if let Some(entry) = get_newest(results) {
+                match request_write(k, entry.value, entry.timestamp, &config, &members, &ring).await
+                {
+                  Ok(nodes) => tracing::info!("something"),
+                  Err(e) => tracing::error!("read repair had error {e}"),
+                }
+              }
+            }
+          });
+
+          // don't need to await because it's a spawn
+        }
+      }
+    }
+
+    Ok(get_newest(results))
   }
 }
 
@@ -314,7 +362,7 @@ async fn write_linearizable(
   ring: &Ring,
 ) -> Result<Vec<Member>> {
   // get phase
-  let entry = request_get(k.clone(), false, config, members.clone(), ring)
+  let entry = request_get(k.clone(), false, config, members, ring)
     .await?
     .unwrap_or_default(); // if not existent - just use empty file and timestamp zero
   let t = entry.timestamp + 1;
@@ -334,7 +382,7 @@ async fn read_linearizable(
   ring: &Ring,
 ) -> Result<Option<Bytes>> {
   // get phase
-  let entry = match request_get(k.clone(), true, &config, members.clone(), ring).await? {
+  let entry = match request_get(k.clone(), true, &config, members, ring).await? {
     Some(entry) => entry,
     None => return Ok(None), // if there isnt anything when we read - its a valid ordering, also the
                              // second phase is useless bc we'd be writing nothing for some key with
@@ -377,7 +425,7 @@ async fn read_eventual_no_rr(
   members: Vec<Member>,
   ring: &Ring,
 ) -> Result<Option<Bytes>> {
-  request_get(k.clone(), true, &config, members.clone(), ring)
+  request_get(k.clone(), true, &config, members, ring)
     .await
     .map(|result| result.map(|entry| entry.value))
 }
@@ -390,7 +438,7 @@ async fn read_eventual_rr(
   ring: &Ring,
 ) -> Result<Option<Bytes>> {
   // but this one needs to get from all
-  let entry = match request_get(k.clone(), true, &config, members.clone(), ring).await? {
+  let entry = match request_get(k.clone(), true, &config, members, ring).await? {
     Some(entry) => entry,
     None => return Ok(None), // probably fix
   };
