@@ -4,6 +4,7 @@ mod constants;
 mod db;
 mod error;
 mod query;
+mod repl;
 mod server;
 mod types;
 
