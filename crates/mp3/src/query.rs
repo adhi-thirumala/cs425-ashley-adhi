@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::task::JoinSet;
 use tonic::transport::Endpoint;
-use xxhash_rust::xxh3;
+use xxhash_rust::xxh3::xxh3_64;
 
 /// read from DB
 /// Ok(Some(val)) - value exists
@@ -60,7 +60,7 @@ fn get_replicas(
   members: &Vec<Member>,
   op: Op,
 ) -> Result<(Vec<Member>, usize)> {
-  let k_hash = xxh3_64(k.as_bytes(), SEED);
+  let k_hash = xxh3_64(k.as_bytes());
   let replicas = ring
     .range(k_hash..)
     .chain(ring.range(..k_hash))
