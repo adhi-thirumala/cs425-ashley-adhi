@@ -95,7 +95,7 @@ fn get_replicas(
   let conn_amount = replicas.len();
   if conn_amount < needed {
     return Err(DKVSError::NotEnoughReplicas {
-      op: Op::Read,
+      op,
       alive: conn_amount,
       needed,
     });
