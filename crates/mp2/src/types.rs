@@ -120,10 +120,3 @@ impl fmt::Display for Member {
     write!(f, "{}:{}", self.ip, self.port)
   }
 }
-
-// this is atrociously bad
-impl From<Node> for Member {
-    fn from(node: Node) -> Self {
-      Member { ip: "0.0.0.0".parse().unwrap(), port: node.port as u16, timestamp: SystemTime::now() }
-    }
-}

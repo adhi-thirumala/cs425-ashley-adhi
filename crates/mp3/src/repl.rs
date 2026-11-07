@@ -1,8 +1,9 @@
-use std::sync::mpsc;
+use anyhow::{anyhow, bail};
+use tokio::sync::mpsc; // hhhhhhhhhhh
 
 use arc_swap::ArcSwap;
 use clap::{Parser, Subcommand, ValueEnum};
-use dgroup_member::MembershipListCommand;
+use dgroup_member::{MembershipListCommand, types::Member};
 use rustyline_async::{Readline, ReadlineEvent};
 use std::io::Write;
 use tokio::{fs, sync::oneshot};
@@ -10,7 +11,7 @@ use tokio::{fs, sync::oneshot};
 use crate::{
   db::Store,
   error::DKVSError,
-  query::{get, hash, put},
+  query::{hash, put},
   types::{Config, Ring},
 };
 
@@ -63,30 +64,51 @@ enum Consistency {
   EventualRr,
 }
 
-// DRY!!
-macro_rules! send {
-  ($tx: expr, $command: ident) => {{
-    let (sender, receive) = oneshot::channel();
-    if let Err(e) = $tx.send(MembershipListCommand::$command(sender)) {
-      // mpmc does not implement Future?
-      tracing::error!("failed to send command with error: {}", e.to_string());
-      continue;
-    }
-    match receive.await {
-      Ok(val) => val,
-      Err(e) => {
-        tracing::error!(
-          "failed to process {} with error: {}",
-          stringify!($command),
-          e.to_string()
-        );
-        continue;
-      }
-    }
-  }};
+// maybe too many ?s
+async fn get_alive(
+  membership_sender: &mpsc::Sender<MembershipListCommand>,
+) -> anyhow::Result<Vec<Member>> {
+  let (sender, receive) = oneshot::channel();
+  membership_sender
+    .send(MembershipListCommand::AliveListMembers { sender })
+    .await?;
+  Ok(receive.await?)
 }
 
-// --help is automatically generated
+async fn handle_put(
+  key: &String,
+  filename: &String,
+  config: &ArcSwap<Config>,
+  ring: &Ring,
+  membership_sender: &mpsc::Sender<MembershipListCommand>,
+) -> anyhow::Result<String> {
+  let members = get_alive(&membership_sender).await?;
+
+  match put(
+    key.clone(),
+    fs::read(&filename)
+      .await
+      .map_err(|e| DKVSError::Io {
+        path: filename.clone().into(),
+        source: e,
+      })?
+      .into(),
+    &config.load(),
+    &members,
+    &ring,
+  )
+  .await
+  {
+    Ok(acks) => Ok(format!(
+      // maybe do that reverse dns stuff
+      "{filename} written with {key} ({}) at nodes {acks:?}",
+      hash(&key)
+    )),
+    Err(e) => bail!("PUT {filename} with key {key} ({}) failed: {e}", hash(&key)),
+  }
+}
+
+// --help is automatically generated -- but it seems i did it wrong
 pub(crate) async fn repl(
   config: ArcSwap<Config>,
   ring: Ring,
@@ -98,34 +120,16 @@ pub(crate) async fn repl(
   loop {
     match rl.readline().await {
       Ok(ReadlineEvent::Line(line)) => {
-        let cmd = match Cli::try_parse_from(line.trim().split_whitespace()) {
+        let line = line.trim();
+        if line.is_empty() {
+          continue;
+        }
+        rl.add_history_entry(line.into());
+        let line = line.split_whitespace();
+        let res = match Cli::try_parse_from(line) {
           Ok(cli) => match cli.command {
             Commands::Put { key, filename } => {
-              match put(
-                key,
-                fs::read(&filename)
-                  .await
-                  .map_err(|e| DKVSError::Io {
-                    path: filename.into(),
-                    source: e,
-                  })?
-                  .into(),
-                &config.load(),
-                send!(membership_sender, List).nodes.into(), // refactor
-                &ring,
-              )
-              .await
-              {
-                Ok(nodes) => {
-                  // maybe do that reverse dns stuff
-                  writeln!(
-                    stdout,
-                    "{filename} written with {key} ({}) at nodes {nodes:?}",
-                    hash(&key)
-                  )
-                }
-                Err(e) => writeln!(stdout, "Error: {e:?}"),
-              };
+              handle_put(&key, &filename, &config, &ring, &membership_sender).await
             }
             Commands::Get { key, filename } => todo!(),
             Commands::Ls { key } => todo!(),
@@ -134,9 +138,16 @@ pub(crate) async fn repl(
             Commands::ListMemIds => todo!(),
             Commands::Multiput { key, vms } => todo!(),
             Commands::ConsistencyMode { mode } => todo!(),
-            Commands::Exit => todo!(),
+            Commands::Exit => break,
           },
-          Err(e) => todo!(),
+          Err(e) => {
+            return Err(anyhow!("Command not recognized: {e}"));
+          }
+        };
+
+        let _ = match res {
+          Ok(val) => writeln!(stdout, "{val}"),
+          Err(e) => writeln!(stdout, "{e}"),
         };
       }
       Ok(ReadlineEvent::Eof) | Ok(ReadlineEvent::Interrupted) => break,
@@ -145,16 +156,5 @@ pub(crate) async fn repl(
   }
 
   rl.flush()?;
-
-  // put key filename
-  // get key filename
-  // ls key
-  // liststore
-  // getfromreplica VM[n] key filename
-  // list_mem_ids
-  // multiput key vm1 ... vmn
-  // consistency_mode strong, eventual-noRR, eventual-RR
-  // help
-  // ashley just make this into a clap struct somehow - maybe make with clanker
   Ok(())
 }
