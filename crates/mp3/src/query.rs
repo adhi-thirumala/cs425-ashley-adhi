@@ -18,6 +18,10 @@ use tokio::task::JoinSet;
 use tonic::transport::Endpoint;
 use xxhash_rust::xxh3::xxh3_64;
 
+pub fn hash(k: &String) -> u64{
+  xxh3_64(k.as_bytes())
+}
+
 /// read from DB
 /// Ok(Some(val)) - value exists
 /// Ok(None) - no value for key
@@ -60,7 +64,7 @@ fn get_replicas(
   members: &Vec<Member>,
   op: Op,
 ) -> Result<(Vec<Member>, usize)> {
-  let k_hash = xxh3_64(k.as_bytes());
+  let k_hash = hash(&k);
   let replicas = ring
     .range(k_hash..)
     .chain(ring.range(..k_hash))
