@@ -1,4 +1,5 @@
 use dgroup_member::types::Member;
+use hickory_resolver::net::NetError;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -37,6 +38,9 @@ pub(crate) enum DKVSError {
   MembershipError { error: String },
   #[error(transparent)]
   Connect(#[from] crate::error::NodeError),
+
+  #[error(transparent)]
+  NetError(#[from] NetError),
 }
 
 #[derive(Error, Debug)]

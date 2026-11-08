@@ -2,6 +2,7 @@
 
 use anyhow::{anyhow};
 use bytes::Bytes;
+use hickory_resolver::Resolver;
 use tokio::{sync::mpsc, task::JoinSet}; 
 
 use arc_swap::ArcSwap;
@@ -16,7 +17,7 @@ use crate::{
   error::{
     NodeError, Op, {DKVSError, Result},
   },
-  query::{connect, get, get_replicas, hash, put},
+  query::{connect, get, get_replicas, get_from_member, hash, put},
   types::{
     Config, Ring,
     kv::GetRequest,
@@ -51,6 +52,7 @@ enum Commands {
   Liststore,
   Getfromreplica {
     vm: String,
+    port: u16,
     key: String,
     filename: String,
   },
@@ -295,14 +297,67 @@ pub(crate) async fn repl(
             Commands::Put { key, filename } => {
               handle_put(&key, &filename, &config, &ring, &membership_sender).await
             }
+            Commands::Get { key, filename } => todo!(),
+            Commands::Ls { key } => todo!(),
+            Commands::Liststore => todo!(),
+            Commands::Getfromreplica {
+              vm,
+              port,
+              key,
+              filename,
+            } => {
+              let ip = Resolver::builder_tokio()?
+                .build()?
+                .lookup_ip(&vm)
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| {
+                  DKVSError::NetError(hickory_resolver::net::NetError::NoConnections)
+                })?;
+              let value = get_from_member(
+                Member {
+                  ip,
+                  port,
+                  timestamp: SystemTime::now(),
+                },
+                key.clone(),
+                true,
+              )
+              .await;
+              match value {
+                Ok(resp) => match resp.entry {
+                  Some(entry) => fs::write(&filename, entry.value)
+                    .await
+                    .map(|_| format!("WROTE KEY {key} TO FILE {filename} from {vm}:{port}"))
+                    .map_err(|e| DKVSError::Io {
+                      path: filename.into(),
+                      source: e,
+                    }),
+                  None => Ok("NOT FOUND".into()),
+                },
+                Err(e) => Err(if e.is_timeout() {
+                  DKVSError::Timeout {
+                    op: Op::Read,
+                    acks: 0,
+                    needed: 1,
+                  }
+                } else {
+                  DKVSError::QuorumFailed {
+                    op: Op::Read,
+                    acks: 0,
+                    needed: 1,
+                    node_errors: vec![e],
+                  }
+                }),
+              }
+            }
+            Commands::ListMemIds => todo!(),
             Commands::Get { key, filename } => {
               handle_get(&key, &filename, &config, &ring, &membership_sender).await
             }
             Commands::Ls { key } => handle_ls(&key, &config, &ring, &membership_sender).await,
             Commands::Liststore => handle_liststore(&store).await,
-            Commands::Getfromreplica { vm, key, filename } => {
-              handle_getfromreplica(vm, key, filename).await
-            }
             Commands::ListMemIds => handle_listmemids(&ring).await,
             Commands::Multiput { key, vms } => todo!(),
             Commands::ConsistencyMode { mode } => {
