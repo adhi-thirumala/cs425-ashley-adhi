@@ -7,7 +7,6 @@ mod server;
 mod types;
 
 use append_only_vec::AppendOnlyVec;
-use arc_swap::ArcSwap;
 use atomic_float::AtomicF32;
 use clap::Parser;
 use db::Store;
@@ -20,13 +19,16 @@ use server::DkvServer;
 use std::{
   net::{Ipv4Addr, SocketAddrV4},
   path::PathBuf,
-  sync::{Arc, atomic::AtomicBool},
+  sync::{Arc, RwLock, atomic::AtomicBool},
   time::Duration,
 };
 use tokio::{select, sync::mpsc};
 use tonic::transport::Server;
 
-use crate::types::{Config, kv::dkv_service_server::DkvServiceServer, new_ring};
+use crate::{
+  repl::repl,
+  types::{Config, kv::dkv_service_server::DkvServiceServer, new_ring},
+};
 
 macro_rules! handle_result {
   ($res: expr) => {
@@ -56,10 +58,10 @@ struct Args {
   #[arg(short, long, default_value_t = 5)]
   replication: usize,
 
-  #[arg(short, long)]
+  #[arg(long)]
   machines: PathBuf,
 
-  #[arg(short, long)]
+  #[arg(long)]
   introducer: PathBuf,
 }
 
@@ -67,11 +69,11 @@ struct Args {
 async fn main() -> anyhow::Result<()> {
   let args = Args::parse();
   init_logging(args.machine_num);
-
   let store = Store::new("dkvs.db").await;
-  let ring = new_ring(args.machines).await?;
-  let config = ArcSwap::new(Arc::new(Config {
-    consistency: types::Consistency::Strong,
+  let (ring, number_map) = new_ring(&args.machines).await?;
+  let consistency = Arc::new(RwLock::new(types::Consistency::Strong));
+  let config = Config {
+    consistency: consistency.clone(),
     replication: args.replication,
     ip: local_ip()
       .expect("trolled by lack of non loopback interface")
@@ -79,7 +81,7 @@ async fn main() -> anyhow::Result<()> {
     port: args.port as u32,
     r: args.r,
     w: args.w,
-  }));
+  };
   let introducer: Machine = toml::from_str(&tokio::fs::read_to_string(args.introducer).await?)?;
   let (tx, rx) = mpsc::channel(BUF_SIZE);
   let suspicion_enabled = Arc::new(AtomicBool::new(false));
@@ -88,6 +90,14 @@ async fn main() -> anyhow::Result<()> {
     list: AppendOnlyVec::new(),
   });
 
+  let repl = repl(
+    config.clone(),
+    ring.clone(),
+    tx.clone(),
+    store.clone(),
+    number_map,
+    args.machine_num.into(),
+  );
   let server = Server::builder()
     .http2_keepalive_interval(Some(Duration::from_secs(10)))
     .add_service(MembershipServiceServer::new(MembershipServer::new(
@@ -116,6 +126,7 @@ async fn main() -> anyhow::Result<()> {
           let mut membership_list = MembershipList::new(args.port, Arc::new(false.into()), sus_list);
           membership_list.start(rx, tx.clone()).await
       }) => { handle_result!(result) }
+      result = tokio::spawn(repl) => { handle_result!(result) }
   }
 
   // race

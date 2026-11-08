@@ -42,6 +42,7 @@ macro_rules! concurrent {
   };
 }
 
+#[derive(Clone)]
 pub struct Store {
   db: Database,
 }
@@ -110,11 +111,7 @@ impl Store {
   }
 
   pub async fn get_all(&self) -> Result<Vec<String>> {
-    let mut rows = self
-      .db
-      .connect()?
-      .query(GET_ALL_KEYS, ())
-      .await?;
+    let mut rows = self.db.connect()?.query(GET_ALL_KEYS, ()).await?;
     let mut keys = vec![];
     while let Some(row) = rows.next().await? {
       keys.push(row.get(0)?)

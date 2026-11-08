@@ -33,6 +33,7 @@ struct Config {
 pub struct Machine {
   pub hostname: String,
   pub port: u16,
+  pub machine_number: u16,
 }
 
 pub async fn into_machines(path: impl AsRef<Path>) -> Result<Vec<Machine>> {

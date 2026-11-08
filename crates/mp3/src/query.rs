@@ -12,7 +12,7 @@ use dshared::MAX_MESSAGE_SIZE;
 use std::{
   error::Error,
   net::SocketAddr,
-  time::{SystemTime, UNIX_EPOCH},
+  time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::task::JoinSet;
 use tonic::transport::Endpoint;
@@ -32,7 +32,8 @@ pub async fn get(
   members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Option<Bytes>> {
-  match config.consistency {
+  let cons = *config.consistency.read().unwrap();
+  match cons {
     crate::types::Consistency::Strong => read_linearizable(k, config, members, ring).await,
     crate::types::Consistency::Eventual { .. } => read_eventual(k, config, members, ring).await,
   }
@@ -45,7 +46,8 @@ pub async fn put(
   members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Vec<Member>> {
-  match config.consistency {
+  let cons = *config.consistency.read().unwrap();
+  match cons {
     crate::types::Consistency::Strong => write_linearizable(k, v, config, members, ring).await,
     crate::types::Consistency::Eventual { .. } => {
       let timestamp = SystemTime::now()
@@ -68,6 +70,7 @@ pub async fn connect(
     .keep_alive_timeout(ALIVE_TIMEOUT)
     .keep_alive_while_idle(true)
     .timeout(QUERY_DURATION)
+    .connect_timeout(Duration::from_secs(2))
     .connect()
     .await
   {
@@ -111,27 +114,35 @@ pub fn get_replicas(
   ring: &Ring,
   members: &Vec<Member>,
   op: Op,
+  alive: bool,
 ) -> Result<(Vec<Member>, usize)> {
   let k_hash = hash(&k);
-  let replicas = ring
+  let inter = ring
     .range(k_hash..)
     .chain(ring.range(..k_hash))
     .map(|(_, member)| member.clone())
-    .take(config.replication)
-    .filter(|member| {
-      for alive_member in members.iter() {
-        if alive_member.ip == member.ip && alive_member.port == member.port {
-          return true;
+    .take(config.replication);
+  let replicas = if alive {
+    inter
+      .filter(|member| {
+        for alive_member in members.iter() {
+          if alive_member.ip == member.ip && alive_member.port == member.port {
+            return true;
+          }
         }
-      }
-      false
-    })
-    .collect::<Vec<_>>();
-  let needed = match config.consistency {
+        false
+      })
+      .collect::<Vec<_>>()
+  } else {
+    inter.collect::<Vec<_>>()
+  };
+
+  let cons = *config.consistency.read().unwrap();
+  let needed = match cons {
     crate::types::Consistency::Strong => (config.replication + 1).div_ceil(2),
     crate::types::Consistency::Eventual { .. } => match op {
-      Op::Read => (config.r + 1).div_ceil(2),
-      Op::Write => (config.w + 1).div_ceil(2),
+      Op::Read => config.r,
+      Op::Write => config.w,
     },
   };
   let conn_amount = replicas.len();
@@ -164,7 +175,7 @@ async fn request_get(
   members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Option<Entry>> {
-  let (replicas, needed) = get_replicas(&k, config, ring, &members, Op::Read)?;
+  let (replicas, needed) = get_replicas(&k, config, ring, &members, Op::Read, true)?;
   let conn_amount = replicas.len();
   let mut vt_pairs = replicas
     .into_iter()
@@ -212,7 +223,8 @@ async fn request_get(
       })
     }
   } else {
-    if let crate::types::Consistency::Eventual { read_repair: true } = config.consistency {
+    let cons = *config.consistency.read().unwrap();
+    if let crate::types::Consistency::Eventual { read_repair: true } = cons {
       tokio::spawn({
         let mut results = results.clone();
         let config = config.clone();
@@ -233,7 +245,7 @@ async fn request_get(
           // maximum is None when there was nothing to read (not timeout or failed quorum)
           // so we have nothing to read repair
           if let Some(entry) = get_newest(results) {
-            match request_write(k, entry.value, entry.timestamp, &config, &members, &ring).await {
+            match request_write(k, entry, &config, &members, &ring).await {
               Ok(nodes) => tracing::info!("Nodes {nodes:?} acknowledged read repair"),
               Err(e) => tracing::error!("read repair had error {e}"),
             }
@@ -247,21 +259,18 @@ async fn request_get(
 
 async fn request_write(
   k: String,
-  v: Bytes,
-  t: u64,
+  entry: Entry,
   config: &Config,
   members: &Vec<Member>,
   ring: &Ring,
 ) -> Result<Vec<Member>> {
-  let (replicas, needed) = get_replicas(&k, &config, ring, members, Op::Write)?;
+  let (replicas, needed) = get_replicas(&k, &config, ring, members, Op::Write, true)?;
   let conn_amount = replicas.len();
   let mut vt_pairs = replicas
     .into_iter()
     .map(|member| {
       let k = k.clone();
-      let v = v.clone();
-      let addr = config.ip.clone();
-      let port = config.port;
+      let entry = entry.clone();
       async move {
         let mut conn = connect(member).await?;
         Ok((
@@ -269,12 +278,7 @@ async fn request_write(
             .0
             .put(tonic::Request::new(PutRequest {
               key: k,
-              entry: Some(Entry {
-                value: v,
-                timestamp: t,
-                addr,
-                port,
-              }),
+              entry: Some(entry),
             }))
             .await
             .map_err(|e| NodeError::Rpc {
@@ -349,7 +353,19 @@ async fn write_linearizable(
     .unwrap_or_default(); // if not existent - just use empty file and timestamp zero
   let t = entry.timestamp + 1;
   // set phase
-  request_write(k, v, t, config, members, ring).await
+  request_write(
+    k,
+    Entry {
+      value: v,
+      timestamp: t,
+      addr: config.ip.clone(),
+      port: config.port,
+    },
+    config,
+    members,
+    ring,
+  )
+  .await
 }
 
 async fn read_linearizable(
@@ -365,15 +381,7 @@ async fn read_linearizable(
                              // timestamp zero which is definitionally older than everything
   };
 
-  request_write(
-    k,
-    entry.value.clone(),
-    entry.timestamp,
-    config,
-    members,
-    ring,
-  )
-  .await?;
+  request_write(k, entry.clone(), config, members, ring).await?;
   Ok(Some(entry.value))
 }
 
@@ -385,7 +393,19 @@ async fn write_eventual(
   ring: &Ring,
   timestamp: u64,
 ) -> Result<Vec<Member>> {
-  request_write(k, v, timestamp, config, members, ring).await
+  request_write(
+    k,
+    Entry {
+      value: v,
+      timestamp,
+      addr: config.ip.clone(),
+      port: config.port,
+    },
+    config,
+    members,
+    ring,
+  )
+  .await
 }
 
 async fn read_eventual(

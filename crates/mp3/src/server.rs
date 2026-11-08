@@ -1,7 +1,3 @@
-use arc_swap::ArcSwap;
-use dgroup_member::MembershipListCommand;
-use tokio::sync::{mpsc::Sender, oneshot};
-
 use crate::{
   db::Store,
   query::put,
@@ -13,10 +9,12 @@ use crate::{
     },
   },
 };
+use dgroup_member::MembershipListCommand;
+use tokio::sync::{mpsc::Sender, oneshot};
 
 pub(crate) struct DkvServer {
   pub(crate) store: Store,
-  pub(crate) config: ArcSwap<Config>,
+  pub(crate) config: Config,
   pub(crate) ring: Ring,
   pub(crate) membership_list: Sender<MembershipListCommand>,
 }
@@ -71,7 +69,7 @@ impl DkvService for DkvServer {
     put(
       request.key,
       rand::random_iter::<u8>().take(1024).collect(),
-      &self.config.load_full(),
+      &self.config,
       &receiver.await.map_err(|e| {
         tonic::Status::internal(format!("failed to get membership list with error {}", e))
       })?,
@@ -86,14 +84,20 @@ impl DkvService for DkvServer {
     &self,
     request: tonic::Request<ModeRequest>,
   ) -> Result<tonic::Response<ModeResponse>, tonic::Status> {
-    let mut config = (**self.config.load()).clone();
-    config.consistency = match request.into_inner().mode() {
-      Mode::Unspecified => panic!("if we are stupid enough to do this crash everything"),
-      Mode::Strong => Consistency::Strong.into(),
-      Mode::Eventual => Consistency::Eventual { read_repair: false },
-      Mode::EventualRr => Consistency::Eventual { read_repair: true },
-    };
-    self.config.store(config.into());
+    {
+      let mut consistency = self
+        .config
+        .consistency
+        .write()
+        .map_err(|e| tonic::Status::internal(e.to_string()))?;
+      *consistency = match request.into_inner().mode() {
+        Mode::Unspecified => panic!("if we are stupid enough to do this crash everything"),
+        Mode::Strong => Consistency::Strong,
+        Mode::Eventual => Consistency::Eventual { read_repair: false },
+        Mode::EventualRr => Consistency::Eventual { read_repair: true },
+      };
+    } // need to force drop here otherwise its holding an rw lock across await boundary which makes
+    // future not send  - tokio futures must be send and sync
     self
       .store
       .clear()

@@ -3,9 +3,10 @@ pub(crate) mod kv {
 }
 
 use std::{
-  collections::BTreeMap,
+  collections::{BTreeMap, HashMap},
   hash::{Hash, Hasher},
   path::PathBuf,
+  sync::{Arc, RwLock},
   time::SystemTime,
 };
 
@@ -28,7 +29,7 @@ use crate::repl;
 // is just a question of what nodes are alive - it's also a question of where they hash to
 #[derive(Clone)]
 pub(crate) struct Config {
-  pub(crate) consistency: Consistency,
+  pub(crate) consistency: Arc<RwLock<Consistency>>,
   pub(crate) replication: usize,
   pub(crate) ip: String,
   pub(crate) port: u32,
@@ -36,7 +37,7 @@ pub(crate) struct Config {
   pub(crate) w: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) enum Consistency {
   Strong,
   Eventual { read_repair: bool },
@@ -44,7 +45,7 @@ pub(crate) enum Consistency {
 
 pub(crate) type Ring = BTreeMap<u64, Member>;
 
-pub async fn new_ring(path: PathBuf) -> anyhow::Result<Ring> {
+pub async fn new_ring(path: &PathBuf) -> anyhow::Result<(Ring, HashMap<u16, Member>)> {
   let resolver = Resolver::builder_tokio()?.build()?;
   let mut handles = into_machines(path)
     .await?
@@ -65,27 +66,32 @@ pub async fn new_ring(path: PathBuf) -> anyhow::Result<Ring> {
           .iter()
           .next()
           .ok_or_else(|| anyhow!("no dns records found for {}", machine.hostname))?;
-        Ok::<_, anyhow::Error>(Member {
-          ip,
-          port: machine.port,
-          timestamp: SystemTime::now(),
-        })
+        Ok::<_, anyhow::Error>((
+          Member {
+            ip,
+            port: machine.port,
+            timestamp: SystemTime::UNIX_EPOCH,
+          },
+          machine.machine_number,
+        ))
       }
     })
     .collect::<JoinSet<_>>();
   let mut ring = Ring::new();
+  let mut map = HashMap::new();
   while let Some(member) = handles.join_next().await {
     match member {
       Ok(Ok(member)) => {
         let mut hasher = Xxh3::default();
-        member.hash(&mut hasher);
-        ring.insert(hasher.finish(), member);
+        member.0.hash(&mut hasher);
+        map.insert(member.1, member.0);
+        ring.insert(hasher.finish(), member.0);
       }
       Ok(Err(e)) => tracing::error!("{}", e.to_string()),
       Err(_) => tracing::error!("join error lmao"),
     }
   }
-  Ok(ring)
+  Ok((ring, map))
 }
 
 impl From<repl::Consistency> for Consistency {

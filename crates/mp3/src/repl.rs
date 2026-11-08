@@ -5,26 +5,25 @@ use bytes::Bytes;
 use hickory_resolver::Resolver;
 use tokio::{sync::mpsc, task::JoinSet};
 
-use arc_swap::ArcSwap;
 use clap::{Parser, Subcommand, ValueEnum};
 use dgroup_member::{MembershipListCommand, types::Member};
 use rustyline_async::{Readline, ReadlineEvent};
-use std::{io::Write, time::SystemTime};
+use std::{
+  collections::HashMap,
+  hash::{Hash, Hasher},
+  io::Write,
+  time::SystemTime,
+};
 use tokio::{fs, sync::oneshot};
+use xxhash_rust::xxh3::Xxh3;
 
 use crate::{
   db::Store,
-  error::{
-    NodeError, Op, {DKVSError, Result},
-  },
+  error::{DKVSError, NodeError, Op, Result},
   query::{connect, get, get_from_member, get_replicas, hash, put},
   types::{
     Config, Ring,
-    kv::GetRequest,
-    kv::{
-      Mode::{self},
-      ModeRequest,
-    },
+    kv::{Mode, ModeRequest, MultiPutRequest},
   },
 };
 
@@ -60,7 +59,7 @@ enum Commands {
   Multiput {
     key: String,
     #[arg(required = true, num_args = 1..)]
-    vms: Vec<String>,
+    vms: Vec<u16>,
   },
   ConsistencyMode {
     #[arg(value_enum)]
@@ -106,7 +105,7 @@ async fn get_alive(membership_sender: &mpsc::Sender<MembershipListCommand>) -> R
 async fn handle_put(
   key: &String,
   filename: &String,
-  config: &ArcSwap<Config>,
+  config: &Config,
   ring: &Ring,
   membership_sender: &mpsc::Sender<MembershipListCommand>,
 ) -> Result<String> {
@@ -119,7 +118,7 @@ async fn handle_put(
         source: e,
       })?
       .into(),
-    &config.load(),
+    &config,
     &get_alive(membership_sender).await?,
     &ring,
   )
@@ -134,13 +133,13 @@ async fn handle_put(
 async fn handle_get(
   key: &String,
   filename: &String,
-  config: &ArcSwap<Config>,
+  config: &Config,
   ring: &Ring,
   membership_sender: &mpsc::Sender<MembershipListCommand>,
 ) -> Result<String> {
   let res = get(
     key.clone(),
-    &config.load(),
+    &config,
     &get_alive(membership_sender).await?,
     ring,
   )
@@ -157,29 +156,30 @@ async fn handle_get(
   }
 }
 
-async fn handle_ls(
-  key: &String,
-  config: &ArcSwap<Config>,
-  ring: &Ring,
-  membership_sender: &mpsc::Sender<MembershipListCommand>,
-) -> Result<String> {
-  let (replicas, _) = get_replicas(
-    key,
-    &config.load(),
-    ring,
-    &get_alive(membership_sender).await?,
-    Op::Write,
-  )?;
+async fn handle_ls(key: &String, config: &Config, ring: &Ring) -> Result<String> {
+  let (replicas, _) = get_replicas(key, &config, ring, &vec![], Op::Write, false)?;
+  let hashes = replicas
+    .into_iter()
+    .map(|replica| {
+      let mut hasher = Xxh3::default();
+      replica.hash(&mut hasher);
+      (replica, hasher.finish())
+    })
+    .collect::<Vec<_>>();
 
   Ok(format!(
-    "Key {key} ({}) is stored at {replicas:#?}",
+    "Key {key} ({}) is stored at {hashes:#?}",
     hash(key)
   ))
 }
 
-async fn handle_liststore(store: &Store) -> Result<String> {
+async fn handle_liststore(
+  store: &Store,
+  config: &Config,
+  number_map: &HashMap<u16, Member>,
+  machine_num: u16,
+) -> Result<String> {
   // machines do not know who they are
-  let me = "String";
 
   let list = store
     .get_all()
@@ -187,53 +187,77 @@ async fn handle_liststore(store: &Store) -> Result<String> {
     .into_iter()
     .map(|key| (key.clone(), hash(&key)))
     .collect::<Vec<_>>();
+  let me = number_map[&machine_num];
+  let mut hasher = Xxh3::default();
+  me.hash(&mut hasher);
+  let hash = hasher.finish();
 
-  Ok(format!("Keys (hash) stored at {me}\n{list:#?}"))
+  Ok(format!(
+    "Keys (hash) stored at {}:{} with ring_id {hash}\n{list:#?}",
+    config.ip, config.port
+  ))
 }
 
 async fn handle_getfromreplica(
   vm: String, // i suspect this is an annoying string for us
   key: String,
   filename: String,
+  port: u16,
 ) -> Result<String> {
-  // connect to the VM
-  let member = Member {
-    ip: "0.0.0.0".parse().unwrap(),
-    port: 0,
-    timestamp: SystemTime::now(),
-  }; // haha
-
-  // send the get for key
-  let resp = connect(member)
+  let ip = Resolver::builder_tokio()?
+    .build()?
+    .lookup_ip(&vm)
     .await?
-    .0
-    .get(tonic::Request::new(GetRequest {
-      key: key.clone(),
-      value: true,
-    }))
-    .await
-    .map_err(|e| NodeError::Rpc {
-      member,
-      source: Box::new(e),
-    })?
-    .into_inner()
-    .entry;
-
-  if let Some(entry) = resp {
-    write_to_file(&filename, entry.value).await?;
-    Ok(format!(
-      "Successful GET from replica {vm} for {key}, result stored at {filename}"
-    ))
-  } else {
-    // return not found
-    Ok(format!(
-      "Successful GET from replica {vm} for {key}, no value found"
-    ))
+    .into_iter()
+    .next()
+    .ok_or_else(|| DKVSError::NetError(hickory_resolver::net::NetError::NoConnections))?;
+  let value = get_from_member(
+    Member {
+      ip,
+      port,
+      timestamp: SystemTime::now(),
+    },
+    key.clone(),
+    true,
+  )
+  .await;
+  match value {
+    Ok(resp) => match resp.entry {
+      Some(entry) => fs::write(&filename, entry.value)
+        .await
+        .map(|_| format!("WROTE KEY {key} TO FILE {filename} from {vm}:{port}"))
+        .map_err(|e| DKVSError::Io {
+          path: filename.into(),
+          source: e,
+        }),
+      None => Ok(format!("KEY {key} not NOT FOUND from {vm}:{port}")),
+    },
+    Err(e) => Err(if e.is_timeout() {
+      DKVSError::Timeout {
+        op: Op::Read,
+        acks: 0,
+        needed: 1,
+      }
+    } else {
+      DKVSError::QuorumFailed {
+        op: Op::Read,
+        acks: 0,
+        needed: 1,
+        node_errors: vec![e],
+      }
+    }),
   }
 }
 
-async fn handle_listmemids(ring: &Ring) -> Result<String> {
-  Ok(format!("{:#?}", ring.into_iter().collect::<Vec<_>>()))
+async fn handle_listmemids(
+  membership_sender: &mpsc::Sender<MembershipListCommand>,
+  ring: &Ring,
+) -> Result<String> {
+  Ok(format!(
+    "alive nodes: {:#?}\n ring: {:#?}",
+    get_alive(membership_sender).await?,
+    ring.into_iter().collect::<Vec<_>>()
+  ))
 }
 
 async fn handle_consistency_mode(
@@ -274,12 +298,55 @@ async fn handle_consistency_mode(
   ))
 }
 
+async fn handle_multiput(
+  members: Vec<u16>,
+  key: String,
+  number_map: &HashMap<u16, Member>,
+) -> Result<String> {
+  let mut tasks = members
+    .into_iter()
+    .map(|machine_num| {
+      let key = key.clone();
+      let member = number_map[&machine_num].clone();
+      async move {
+        connect(member)
+          .await?
+          .0
+          .multi_put(MultiPutRequest { key })
+          .await
+          .map_err(|e| NodeError::Rpc {
+            member: member,
+            source: Box::new(e),
+          })?;
+        Ok::<_, NodeError>(member)
+      }
+    })
+    .collect::<JoinSet<_>>();
+  let mut acks = Vec::with_capacity(tasks.len());
+  let mut errs = Vec::with_capacity(tasks.len());
+  while let Some(val) = tasks.join_next().await {
+    match val {
+      Ok(Ok(mem)) => acks.push(mem),
+      Ok(Err(e)) => {
+        tracing::error!("receieved error when updating mode with error {}", e);
+        errs.push(e);
+      }
+      Err(e) => tracing::error!("join error lmao {e}"),
+    }
+  }
+  Ok(format!(
+    "ran multiput on {acks:#?}, received errors {errs:#?}"
+  ))
+}
+
 // --help is automatically generated -- but it seems i did it wrong
 pub(crate) async fn repl(
-  config: ArcSwap<Config>,
+  config: Config,
   ring: Ring,
   membership_sender: mpsc::Sender<MembershipListCommand>,
   store: Store,
+  number_map: HashMap<u16, Member>,
+  machine_num: u16,
 ) -> anyhow::Result<()> {
   let (mut rl, mut stdout) = Readline::new("> dvks ".into())?;
 
@@ -300,70 +367,24 @@ pub(crate) async fn repl(
             Commands::Get { key, filename } => {
               handle_get(&key, &filename, &config, &ring, &membership_sender).await
             }
-            Commands::Ls { key } => handle_ls(&key, &config, &ring, &membership_sender).await,
-            Commands::Liststore => handle_liststore(&store).await,
+            Commands::Ls { key } => handle_ls(&key, &config, &ring).await,
+            Commands::Liststore => {
+              handle_liststore(&store, &config, &number_map, machine_num).await
+            }
             Commands::Getfromreplica {
               vm,
               port,
               key,
               filename,
-            } => {
-              let ip = Resolver::builder_tokio()?
-                .build()?
-                .lookup_ip(&vm)
-                .await?
-                .into_iter()
-                .next()
-                .ok_or_else(|| {
-                  DKVSError::NetError(hickory_resolver::net::NetError::NoConnections)
-                })?;
-              let value = get_from_member(
-                Member {
-                  ip,
-                  port,
-                  timestamp: SystemTime::now(),
-                },
-                key.clone(),
-                true,
-              )
-              .await;
-              match value {
-                Ok(resp) => match resp.entry {
-                  Some(entry) => fs::write(&filename, entry.value)
-                    .await
-                    .map(|_| format!("WROTE KEY {key} TO FILE {filename} from {vm}:{port}"))
-                    .map_err(|e| DKVSError::Io {
-                      path: filename.into(),
-                      source: e,
-                    }),
-                  None => Ok("NOT FOUND".into()),
-                },
-                Err(e) => Err(if e.is_timeout() {
-                  DKVSError::Timeout {
-                    op: Op::Read,
-                    acks: 0,
-                    needed: 1,
-                  }
-                } else {
-                  DKVSError::QuorumFailed {
-                    op: Op::Read,
-                    acks: 0,
-                    needed: 1,
-                    node_errors: vec![e],
-                  }
-                }),
-              }
-            }
-            Commands::ListMemIds => handle_listmemids(&ring).await,
-            Commands::Multiput { key, vms } => todo!(),
+            } => handle_getfromreplica(vm, key, filename, port).await,
+            Commands::ListMemIds => handle_listmemids(&membership_sender, &ring).await,
+            Commands::Multiput { key, vms } => handle_multiput(vms, key, &number_map).await,
             Commands::ConsistencyMode { mode } => {
               handle_consistency_mode(&membership_sender, mode).await
             }
             Commands::Exit => break,
           },
-          Err(e) => {
-            return Err(anyhow!("Command not recognized: {e}"));
-          }
+          Err(e) => Ok(format!("Command not recognized: {e}")),
         };
 
         let _ = match res {
