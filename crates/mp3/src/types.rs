@@ -17,6 +17,8 @@ pub use kv::Entry;
 use tokio::task::JoinSet;
 use xxhash_rust::xxh3::Xxh3;
 
+use crate::repl;
+
 // in my mind, the start up process looks like:
 // 1. run with args for whatever hard initial state
 // 2. give the membership service a few seconds to run and stabilize
@@ -84,4 +86,25 @@ pub async fn new_ring(path: PathBuf) -> anyhow::Result<Ring> {
     }
   }
   Ok(ring)
+}
+
+impl From<repl::Consistency> for Consistency {
+  fn from(value: repl::Consistency) -> Self {
+    match value {
+      repl::Consistency::Strong => Self::Strong,
+      repl::Consistency::EventualNoRr => Self::Eventual { read_repair: false },
+      repl::Consistency::EventualRr => Self::Eventual { read_repair: true },
+    }
+  }
+}
+
+impl From<kv::Mode> for Consistency {
+  fn from(value: kv::Mode) -> Self {
+    match value {
+      kv::Mode::Unspecified => panic!("you are stupid if you make this"),
+      kv::Mode::Strong => Self::Strong,
+      kv::Mode::Eventual => Self::Eventual { read_repair: false },
+      kv::Mode::EventualRr => Self::Eventual { read_repair: true },
+    }
+  }
 }

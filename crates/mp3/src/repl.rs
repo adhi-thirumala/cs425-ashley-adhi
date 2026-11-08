@@ -1,7 +1,7 @@
 // there is way more printing to do
 
 use anyhow::{anyhow, bail};
-use tokio::sync::mpsc; // hhhhhhhhhhh
+use tokio::{sync::mpsc, task::JoinSet}; // hhhhhhhhhhh
 
 use arc_swap::ArcSwap;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -12,9 +12,15 @@ use tokio::{fs, sync::oneshot};
 
 use crate::{
   db::Store,
-  error::{DKVSError, NodeError, Op},
-  query::{connect, get, get_replicas, hash, put},
-  types::{Config, Ring, kv::GetRequest},
+  error::{{DKVSError, NodeError, Result}, NodeError, Op},
+  query::{connect, connect, get, get_replicas, hash, put},
+  types::{
+    Config, Ring,
+    kv::{
+      Mode::{self, Eventual},
+      ModeRequest,
+    },
+  , kv::GetRequest},
 };
 
 #[derive(Debug, Parser)]
@@ -58,7 +64,7 @@ enum Commands {
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
-enum Consistency {
+pub(crate) enum Consistency {
   Strong,
   #[value(name = "eventual-noRR")]
   EventualNoRr,
@@ -67,14 +73,17 @@ enum Consistency {
 }
 
 // maybe too many ?s
-async fn get_alive(
-  membership_sender: &mpsc::Sender<MembershipListCommand>,
-) -> anyhow::Result<Vec<Member>> {
+async fn get_alive(membership_sender: &mpsc::Sender<MembershipListCommand>) -> Result<Vec<Member>> {
   let (sender, receive) = oneshot::channel();
   membership_sender
     .send(MembershipListCommand::AliveListMembers { sender })
-    .await?;
-  Ok(receive.await?)
+    .await
+    .map_err(|e| DKVSError::MembershipError {
+      error: e.to_string(),
+    })?;
+  Ok(receive.await.map_err(|e| DKVSError::MembershipError {
+    error: e.to_string(),
+  })?)
 }
 
 async fn handle_put(
@@ -83,8 +92,10 @@ async fn handle_put(
   config: &ArcSwap<Config>,
   ring: &Ring,
   membership_sender: &mpsc::Sender<MembershipListCommand>,
-) -> anyhow::Result<String> {
-  match put(
+) -> Result<String> {
+  let members = get_alive(&membership_sender).await?;
+
+  let acks = put(
     key.clone(),
     fs::read(&filename)
       .await
@@ -97,15 +108,50 @@ async fn handle_put(
     &get_alive(membership_sender).await?,
     &ring,
   )
-  .await
-  {
-    Ok(acks) => Ok(format!(
-      // maybe do that reverse dns stuff
-      "{filename} written with {key} ({}) at nodes {acks:?}",
-      hash(&key)
-    )),
-    Err(e) => bail!("PUT {filename} with key {key} ({}) failed: {e}", hash(&key)),
+  .await?;
+  Ok(format!(
+    // maybe do that reverse dns stuff
+    "{filename} written with {key} ({}) at nodes {acks:?}",
+    hash(&key)
+  ))
+}
+
+async fn handle_consistency_mode(
+  membership_sender: &mpsc::Sender<MembershipListCommand>,
+  mode: Consistency,
+) -> Result<String> {
+  let mode: Mode = mode.into();
+  let mut tasks = get_alive(&membership_sender)
+    .await?
+    .into_iter()
+    .map(|member| async move {
+      connect(member)
+        .await?
+        .0
+        .mode(ModeRequest { mode: mode.into() })
+        .await
+        .map_err(|e| NodeError::Rpc {
+          member,
+          source: Box::new(e),
+        })?;
+      Ok::<_, NodeError>(member)
+    })
+    .collect::<JoinSet<_>>();
+  let mut acks = Vec::with_capacity(tasks.len());
+  let mut errs = Vec::with_capacity(tasks.len());
+  while let Some(val) = tasks.join_next().await {
+    match val {
+      Ok(Ok(mem)) => acks.push(mem),
+      Ok(Err(e)) => {
+        tracing::error!("receieved error when updating mode with error {}", e);
+        errs.push(e);
+      }
+      Err(e) => tracing::error!("join error lmao {e}"),
+    }
   }
+  Ok(format!(
+    "switched {acks:#?} to mode {mode:#?}. received errors {errs:#?}"
+  ))
 }
 
 async fn handle_get(
@@ -250,7 +296,9 @@ pub(crate) async fn repl(
             }
             Commands::ListMemIds => todo!(),
             Commands::Multiput { key, vms } => todo!(),
-            Commands::ConsistencyMode { mode } => todo!(),
+            Commands::ConsistencyMode { mode } => {
+              handle_consistency_mode(&membership_sender, mode).await
+            }
             Commands::Exit => break,
           },
           Err(e) => {
@@ -270,4 +318,14 @@ pub(crate) async fn repl(
 
   rl.flush()?;
   Ok(())
+}
+
+impl Into<crate::types::kv::Mode> for Consistency {
+  fn into(self) -> crate::types::kv::Mode {
+    match self {
+      Consistency::Strong => crate::types::kv::Mode::Strong,
+      Consistency::EventualNoRr => crate::types::kv::Mode::Eventual,
+      Consistency::EventualRr => crate::types::kv::Mode::EventualRr,
+    }
+  }
 }

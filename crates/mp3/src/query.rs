@@ -18,7 +18,7 @@ use tokio::task::JoinSet;
 use tonic::transport::Endpoint;
 use xxhash_rust::xxh3::xxh3_64;
 
-pub fn hash(k: &String) -> u64{
+pub fn hash(k: &String) -> u64 {
   xxh3_64(k.as_bytes())
 }
 
