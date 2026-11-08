@@ -297,9 +297,9 @@ pub(crate) async fn repl(
             Commands::Put { key, filename } => {
               handle_put(&key, &filename, &config, &ring, &membership_sender).await
             }
-            Commands::Get { key, filename } => todo!(),
-            Commands::Ls { key } => todo!(),
-            Commands::Liststore => todo!(),
+            Commands::Get { key, filename } => handle_get(&key, &filename, &config, &ring, &membership_sender).await,
+            Commands::Ls { key } => handle_ls(&key, &config, &ring, &membership_sender).await,
+            Commands::Liststore => handle_liststore(&store).await,
             Commands::Getfromreplica {
               vm,
               port,
@@ -352,12 +352,6 @@ pub(crate) async fn repl(
                 }),
               }
             }
-            Commands::ListMemIds => todo!(),
-            Commands::Get { key, filename } => {
-              handle_get(&key, &filename, &config, &ring, &membership_sender).await
-            }
-            Commands::Ls { key } => handle_ls(&key, &config, &ring, &membership_sender).await,
-            Commands::Liststore => handle_liststore(&store).await,
             Commands::ListMemIds => handle_listmemids(&ring).await,
             Commands::Multiput { key, vms } => todo!(),
             Commands::ConsistencyMode { mode } => {

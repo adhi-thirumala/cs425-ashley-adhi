@@ -8,8 +8,6 @@ use std::{
   time::SystemTime,
 };
 
-use crate::types::health::Node;
-
 pub(crate) mod health {
   tonic::include_proto!("health.v1");
 }
