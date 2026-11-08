@@ -55,7 +55,7 @@ struct Args {
   #[arg(short, long, default_value_t = 2)]
   w: usize,
 
-  #[arg(short, long, default_value_t = 5)]
+  #[arg(long, default_value_t = 5)]
   replication: usize,
 
   #[arg(long)]

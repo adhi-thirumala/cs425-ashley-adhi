@@ -227,7 +227,12 @@ async fn handle_getfromreplica(
     Ok(resp) => match resp.0.entry {
       Some(entry) => fs::write(&filename, entry.value)
         .await
-        .map(|_| format!("WROTE KEY {key} TO FILE {filename} from {vm}:{port}"))
+        .map(|_| {
+          format!(
+            "WROTE KEY {key} with VERSION ({}, {}, {}) TO FILE {filename} from {vm}:{port}",
+            entry.addr, entry.port, entry.timestamp
+          )
+        })
         .map_err(|e| DKVSError::Io {
           path: filename.into(),
           source: e,
