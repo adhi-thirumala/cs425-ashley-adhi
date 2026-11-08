@@ -31,7 +31,7 @@ pub async fn get(
   config: &Config,
   members: &Vec<Member>,
   ring: &Ring,
-) -> Result<Option<Bytes>> {
+) -> Result<Option<Entry>> {
   let cons = *config.consistency.read().unwrap();
   match cons {
     crate::types::Consistency::Strong => read_linearizable(k, config, members, ring).await,
@@ -267,15 +267,7 @@ async fn request_get(
               "Performing read repair with value timestamped with {}",
               entry.timestamp
             );
-            match request_write(
-              k,
-              entry,
-              &config,
-              &members,
-              &ring,
-            )
-            .await
-            {
+            match request_write(k, entry, &config, &members, &ring).await {
               Ok(nodes) => tracing::info!("Nodes {nodes:?} acknowledged read repair"), // this only prints the first quorum of read repair acks, but idgaf
               Err(e) => tracing::error!("read repair had error {e}"),
             }
@@ -425,7 +417,7 @@ async fn read_linearizable(
   };
 
   request_write(k, entry.clone(), config, members, ring).await?;
-  Ok(Some(entry.value))
+  Ok(Some(entry))
 }
 
 async fn write_eventual(

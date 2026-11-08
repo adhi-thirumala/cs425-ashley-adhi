@@ -1,11 +1,9 @@
-use anyhow::anyhow;
 use bytes::Bytes;
 use hickory_resolver::Resolver;
 use tokio::{sync::mpsc, task::JoinSet};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use dgroup_member::{MembershipListCommand, types::Member};
-use hickory_resolver::Resolver;
 use rustyline_async::{Readline, ReadlineEvent};
 use std::{
   collections::HashMap,
@@ -15,7 +13,6 @@ use std::{
 };
 use tokio::{fs, sync::oneshot};
 use xxhash_rust::xxh3::Xxh3;
-use tokio::{sync::mpsc, task::JoinSet};
 
 use crate::{
   db::Store,
@@ -227,7 +224,7 @@ async fn handle_getfromreplica(
   )
   .await;
   match value {
-    Ok(resp) => match resp.entry {
+    Ok(resp) => match resp.0.entry {
       Some(entry) => fs::write(&filename, entry.value)
         .await
         .map(|_| format!("WROTE KEY {key} TO FILE {filename} from {vm}:{port}"))
