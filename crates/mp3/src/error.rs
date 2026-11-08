@@ -32,6 +32,9 @@ pub(crate) enum DKVSError {
   },
   #[error(transparent)]
   Db(#[from] turso::Error),
+
+  #[error("failed to query membership list with error {error}")]
+  MembershipError { error: String },
 }
 
 #[derive(Error, Debug)]
