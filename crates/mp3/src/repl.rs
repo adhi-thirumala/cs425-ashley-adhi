@@ -1,7 +1,8 @@
 // there is way more printing to do
 
-use anyhow::{anyhow, bail};
-use tokio::{sync::mpsc, task::JoinSet}; // hhhhhhhhhhh
+use anyhow::{anyhow};
+use bytes::Bytes;
+use tokio::{sync::mpsc, task::JoinSet}; 
 
 use arc_swap::ArcSwap;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -12,15 +13,18 @@ use tokio::{fs, sync::oneshot};
 
 use crate::{
   db::Store,
-  error::{{DKVSError, NodeError, Result}, NodeError, Op},
-  query::{connect, connect, get, get_replicas, hash, put},
+  error::{
+    NodeError, Op, {DKVSError, Result},
+  },
+  query::{connect, get, get_replicas, hash, put},
   types::{
     Config, Ring,
+    kv::GetRequest,
     kv::{
-      Mode::{self, Eventual},
+      Mode::{self},
       ModeRequest,
     },
-  , kv::GetRequest},
+  },
 };
 
 #[derive(Debug, Parser)]
@@ -72,6 +76,17 @@ pub(crate) enum Consistency {
   EventualRr,
 }
 
+async fn write_to_file(filename: &String, bytes: Bytes) -> Result<()> {
+  Ok(
+    fs::write(filename.clone(), bytes)
+      .await
+      .map_err(|e| DKVSError::Io {
+        path: filename.into(),
+        source: e,
+      })?,
+  )
+}
+
 // maybe too many ?s
 async fn get_alive(membership_sender: &mpsc::Sender<MembershipListCommand>) -> Result<Vec<Member>> {
   let (sender, receive) = oneshot::channel();
@@ -93,8 +108,6 @@ async fn handle_put(
   ring: &Ring,
   membership_sender: &mpsc::Sender<MembershipListCommand>,
 ) -> Result<String> {
-  let members = get_alive(&membership_sender).await?;
-
   let acks = put(
     key.clone(),
     fs::read(&filename)
@@ -114,6 +127,111 @@ async fn handle_put(
     "{filename} written with {key} ({}) at nodes {acks:?}",
     hash(&key)
   ))
+}
+
+async fn handle_get(
+  key: &String,
+  filename: &String,
+  config: &ArcSwap<Config>,
+  ring: &Ring,
+  membership_sender: &mpsc::Sender<MembershipListCommand>,
+) -> Result<String> {
+  let res = get(
+    key.clone(),
+    &config.load(),
+    &get_alive(membership_sender).await?,
+    ring,
+  )
+  .await?;
+
+  if let Some(bytes) = res {
+    write_to_file(filename, bytes).await?;
+    Ok(format!(
+      "Successful GET, value for {key} ({}) stored at {filename}",
+      hash(key)
+    ))
+  } else {
+    Ok(format!("Successful GET, no value was found"))
+  }
+}
+
+async fn handle_ls(
+  key: &String,
+  config: &ArcSwap<Config>,
+  ring: &Ring,
+  membership_sender: &mpsc::Sender<MembershipListCommand>,
+) -> Result<String> {
+  let (replicas, _) = get_replicas(
+    key,
+    &config.load(),
+    ring,
+    &get_alive(membership_sender).await?,
+    Op::Write,
+  )?;
+
+  Ok(format!(
+    "Key {key} ({}) is stored at {replicas:#?}",
+    hash(key)
+  ))
+}
+
+async fn handle_liststore(store: &Store) -> Result<String> {
+  // machines do not know who they are
+  let me = "String";
+
+  let list = store
+    .get_all()
+    .await?
+    .into_iter()
+    .map(|key| (key.clone(), hash(&key)))
+    .collect::<Vec<_>>();
+
+  Ok(format!("Keys (hash) stored at {me}\n{list:#?}"))
+}
+
+async fn handle_getfromreplica(
+  vm: String, // i suspect this is an annoying string for us
+  key: String,
+  filename: String,
+) -> Result<String> {
+  // connect to the VM
+  let member = Member {
+    ip: "0.0.0.0".parse().unwrap(),
+    port: 0,
+    timestamp: SystemTime::now(),
+  }; // haha
+
+  // send the get for key
+  let resp = connect(member)
+    .await?
+    .0
+    .get(tonic::Request::new(GetRequest {
+      key: key.clone(),
+      value: true,
+    }))
+    .await
+    .map_err(|e| NodeError::Rpc {
+      member,
+      source: Box::new(e),
+    })?
+    .into_inner()
+    .entry;
+
+  if let Some(entry) = resp {
+    write_to_file(&filename, entry.value).await?;
+    Ok(format!(
+      "Successful GET from replica {vm} for {key}, result stored at {filename}"
+    ))
+  } else {
+    // return not found
+    Ok(format!(
+      "Successful GET from replica {vm} for {key}, no value found"
+    ))
+  }
+}
+
+async fn handle_listmemids(ring: &Ring) -> Result<String> {
+  Ok(format!("{:#?}", ring.into_iter().collect::<Vec<_>>()))
 }
 
 async fn handle_consistency_mode(
@@ -154,115 +272,6 @@ async fn handle_consistency_mode(
   ))
 }
 
-async fn handle_get(
-  key: &String,
-  filename: &String,
-  config: &ArcSwap<Config>,
-  ring: &Ring,
-  membership_sender: &mpsc::Sender<MembershipListCommand>,
-) -> anyhow::Result<String> {
-  // because i am too lazy to put a proper error for now
-  let res = get(
-    key.clone(),
-    &config.load(),
-    &get_alive(membership_sender).await?,
-    ring,
-  )
-  .await?;
-
-  if let Some(bytes) = res {
-    fs::write(filename, bytes).await?;
-  } else {
-    // nothing was found
-  }
-
-  // adhi is doing something to make returns non shit
-  Ok("poop".into())
-}
-
-async fn handle_ls(
-  key: &String,
-  config: &ArcSwap<Config>,
-  ring: &Ring,
-  membership_sender: &mpsc::Sender<MembershipListCommand>,
-) -> anyhow::Result<String> {
-  // because i am too lazy to put a proper error for now
-  let (replicas, _) = get_replicas(
-    key,
-    &config.load(),
-    ring,
-    &get_alive(membership_sender).await?,
-    Op::Write,
-  )?;
-
-  // adhi is doing something to make returns non shit
-  // also supposed to list VM replicas
-  // this is just a bad print
-  Ok(format!(
-    "Key {key} ({}) is stored at {replicas:#?}",
-    hash(key)
-  ))
-}
-
-async fn handle_liststore(store: &Store) -> anyhow::Result<String> {
-  // because i am too lazy to put a proper error for now
-
-  // machines do not know who they are
-
-  let list = store
-    .get_all()
-    .await?
-    .into_iter()
-    .map(|key| (key.clone(), hash(&key)))
-    .collect::<Vec<_>>();
-
-  Ok("Poop".into())
-}
-
-async fn handle_getfromreplica(
-  vm: String, // i suspect this is an annoying string for us
-  key: String,
-  filename: String,
-) -> anyhow::Result<String> {
-  // connect to the VM
-  let member = Member {
-    ip: "0.0.0.0".parse().unwrap(),
-    port: 0,
-    timestamp: SystemTime::now(),
-  }; // haha
-
-  // send the get for key
-  let resp = connect(member)
-    .await?
-    .0
-    .get(tonic::Request::new(GetRequest {
-      key: key,
-      value: true,
-    }))
-    .await
-    .map_err(|e| NodeError::Rpc {
-      member,
-      source: Box::new(e),
-    })?
-    .into_inner()
-    .entry;
-
-  // write into filename
-  if let Some(entry) = resp {
-    fs::write(filename, entry.value).await?;
-  } else {
-    // return not found
-  }
-
-  Ok("Poop".into())
-}
-
-async fn handle_listmemids(ring: &Ring) -> anyhow::Result<String> {
-  ring.into_iter().collect::<Vec<_>>();
-
-  Ok("Poop".into())
-}
-
 // --help is automatically generated -- but it seems i did it wrong
 pub(crate) async fn repl(
   config: ArcSwap<Config>,
@@ -294,7 +303,7 @@ pub(crate) async fn repl(
             Commands::Getfromreplica { vm, key, filename } => {
               handle_getfromreplica(vm, key, filename).await
             }
-            Commands::ListMemIds => todo!(),
+            Commands::ListMemIds => handle_listmemids(&ring).await,
             Commands::Multiput { key, vms } => todo!(),
             Commands::ConsistencyMode { mode } => {
               handle_consistency_mode(&membership_sender, mode).await
