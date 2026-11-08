@@ -57,6 +57,54 @@ pub async fn put(
   }
 }
 
+pub async fn connect(
+  member: Member,
+) -> NodeResult<(DkvServiceClient<tonic::transport::Channel>, Member)> {
+  tracing::debug!("trying to connect to {}:{}", member.ip, member.port);
+  let socket_addr: SocketAddr = member.into();
+  let connection = match Endpoint::from_shared(format!("http://{socket_addr}"))
+    .map_err(|e| NodeError::InvalidEndpoint(e))?
+    .http2_keep_alive_interval(ALIVE_INTERVAL)
+    .keep_alive_timeout(ALIVE_TIMEOUT)
+    .keep_alive_while_idle(true)
+    .timeout(QUERY_DURATION)
+    .connect()
+    .await
+  {
+    Ok(conn) => DkvServiceClient::new(conn)
+      .max_decoding_message_size(MAX_MESSAGE_SIZE)
+      .max_encoding_message_size(MAX_MESSAGE_SIZE),
+    Err(e) => {
+      let mut source = e.source();
+      while let Some(src) = source {
+        tracing::error!("caused by {}", src);
+        source = src.source();
+      }
+      return Err(NodeError::Connect { member, source: e });
+    }
+  };
+  tracing::debug!("made connection to {}:{}", member.ip, member.port);
+
+  Ok((connection, member))
+}
+
+pub(crate) async fn get_from_member(
+  member: Member,
+  k: String,
+  value: bool,
+) -> NodeResult<GetResponse> {
+  connect(member)
+    .await?
+    .0
+    .get(tonic::Request::new(GetRequest { key: k, value }))
+    .await
+    .map_err(|e| NodeError::Rpc {
+      member,
+      source: Box::new(e),
+    })
+    .map(|resp| resp.into_inner())
+}
+
 fn get_replicas(
   k: &String,
   config: &Config,
@@ -122,17 +170,7 @@ async fn request_get(
     .into_iter()
     .map(|member| {
       let k = k.clone();
-      async move {
-        connect(member)
-          .await?
-          .0
-          .get(tonic::Request::new(GetRequest { key: k, value }))
-          .await
-          .map_err(|e| NodeError::Rpc {
-            member,
-            source: Box::new(e),
-          })
-      }
+      async move { get_from_member(member, k, value).await }
     })
     .collect::<JoinSet<_>>();
 
@@ -142,7 +180,7 @@ async fn request_get(
     && let Some(val) = vt_pairs.join_next().await
   {
     match val {
-      Ok(Ok(resp)) => results.push(resp.into_inner()),
+      Ok(Ok(resp)) => results.push(resp),
       Ok(Err(e)) => {
         tracing::error!("{e}");
         errors.push(e);
@@ -184,7 +222,7 @@ async fn request_get(
         async move {
           while let Some(val) = vt_pairs.join_next().await {
             match val {
-              Ok(Ok(resp)) => results.push(resp.into_inner()),
+              Ok(Ok(resp)) => results.push(resp),
               Ok(Err(e)) => tracing::error!("{e}"),
               Err(e) => {
                 let error = NodeError::Join(e);
@@ -296,37 +334,6 @@ async fn request_write(
 
   // adhi: answer: CA(P) THEOREM 😛😛😛😛😛😛 - NO AVAILABILITY UNDER NETWORK PARTITION - so don't
   // ack the write
-}
-
-pub async fn connect(
-  member: Member,
-) -> NodeResult<(DkvServiceClient<tonic::transport::Channel>, Member)> {
-  tracing::debug!("trying to connect to {}:{}", member.ip, member.port);
-  let socket_addr: SocketAddr = member.into();
-  let connection = match Endpoint::from_shared(format!("http://{socket_addr}"))
-    .map_err(|e| NodeError::InvalidEndpoint(e))?
-    .http2_keep_alive_interval(ALIVE_INTERVAL)
-    .keep_alive_timeout(ALIVE_TIMEOUT)
-    .keep_alive_while_idle(true)
-    .timeout(QUERY_DURATION)
-    .connect()
-    .await
-  {
-    Ok(conn) => DkvServiceClient::new(conn)
-      .max_decoding_message_size(MAX_MESSAGE_SIZE)
-      .max_encoding_message_size(MAX_MESSAGE_SIZE),
-    Err(e) => {
-      let mut source = e.source();
-      while let Some(src) = source {
-        tracing::error!("caused by {}", src);
-        source = src.source();
-      }
-      return Err(NodeError::Connect { member, source: e });
-    }
-  };
-  tracing::debug!("made connection to {}:{}", member.ip, member.port);
-
-  Ok((connection, member))
 }
 
 async fn write_linearizable(

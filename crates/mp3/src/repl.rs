@@ -1,17 +1,18 @@
 use anyhow::{anyhow, bail};
+use hickory_resolver::Resolver;
 use tokio::{sync::mpsc, task::JoinSet}; // hhhhhhhhhhh
 
 use arc_swap::ArcSwap;
 use clap::{Parser, Subcommand, ValueEnum};
 use dgroup_member::{MembershipListCommand, types::Member};
 use rustyline_async::{Readline, ReadlineEvent};
-use std::io::Write;
+use std::{io::Write, time::SystemTime};
 use tokio::{fs, sync::oneshot};
 
 use crate::{
   db::Store,
-  error::{DKVSError, NodeError, Result},
-  query::{connect, hash, put},
+  error::{DKVSError, NodeError, Op, Result},
+  query::{connect, get_from_member, hash, put},
   types::{
     Config, Ring,
     kv::{
@@ -45,6 +46,7 @@ enum Commands {
   Liststore,
   Getfromreplica {
     vm: String,
+    port: u16,
     key: String,
     filename: String,
   },
@@ -178,7 +180,58 @@ pub(crate) async fn repl(
             Commands::Get { key, filename } => todo!(),
             Commands::Ls { key } => todo!(),
             Commands::Liststore => todo!(),
-            Commands::Getfromreplica { vm, key, filename } => todo!(),
+            Commands::Getfromreplica {
+              vm,
+              port,
+              key,
+              filename,
+            } => {
+              let ip = Resolver::builder_tokio()?
+                .build()?
+                .lookup_ip(&vm)
+                .await?
+                .into_iter()
+                .next()
+                .ok_or_else(|| {
+                  DKVSError::NetError(hickory_resolver::net::NetError::NoConnections)
+                })?;
+              let value = get_from_member(
+                Member {
+                  ip,
+                  port,
+                  timestamp: SystemTime::now(),
+                },
+                key.clone(),
+                true,
+              )
+              .await;
+              match value {
+                Ok(resp) => match resp.entry {
+                  Some(entry) => fs::write(&filename, entry.value)
+                    .await
+                    .map(|_| format!("WROTE KEY {key} TO FILE {filename} from {vm}:{port}"))
+                    .map_err(|e| DKVSError::Io {
+                      path: filename.into(),
+                      source: e,
+                    }),
+                  None => Ok("NOT FOUND".into()),
+                },
+                Err(e) => Err(if e.is_timeout() {
+                  DKVSError::Timeout {
+                    op: Op::Read,
+                    acks: 0,
+                    needed: 1,
+                  }
+                } else {
+                  DKVSError::QuorumFailed {
+                    op: Op::Read,
+                    acks: 0,
+                    needed: 1,
+                    node_errors: vec![e],
+                  }
+                }),
+              }
+            }
             Commands::ListMemIds => todo!(),
             Commands::Multiput { key, vms } => todo!(),
             Commands::ConsistencyMode { mode } => {

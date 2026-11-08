@@ -1,4 +1,5 @@
 use dgroup_member::types::Member;
+use hickory_resolver::net::NetError;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -35,6 +36,9 @@ pub(crate) enum DKVSError {
 
   #[error("failed to query membership list with error {error}")]
   MembershipError { error: String },
+
+  #[error(transparent)]
+  NetError(#[from] NetError),
 }
 
 #[derive(Error, Debug)]
