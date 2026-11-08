@@ -1,9 +1,9 @@
 // there is way more printing to do
 
-use anyhow::{anyhow};
+use anyhow::anyhow;
 use bytes::Bytes;
 use hickory_resolver::Resolver;
-use tokio::{sync::mpsc, task::JoinSet}; 
+use tokio::{sync::mpsc, task::JoinSet};
 
 use arc_swap::ArcSwap;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -17,7 +17,7 @@ use crate::{
   error::{
     NodeError, Op, {DKVSError, Result},
   },
-  query::{connect, get, get_replicas, get_from_member, hash, put},
+  query::{connect, get, get_from_member, get_replicas, hash, put},
   types::{
     Config, Ring,
     kv::GetRequest,
@@ -297,7 +297,9 @@ pub(crate) async fn repl(
             Commands::Put { key, filename } => {
               handle_put(&key, &filename, &config, &ring, &membership_sender).await
             }
-            Commands::Get { key, filename } => handle_get(&key, &filename, &config, &ring, &membership_sender).await,
+            Commands::Get { key, filename } => {
+              handle_get(&key, &filename, &config, &ring, &membership_sender).await
+            }
             Commands::Ls { key } => handle_ls(&key, &config, &ring, &membership_sender).await,
             Commands::Liststore => handle_liststore(&store).await,
             Commands::Getfromreplica {
@@ -370,7 +372,9 @@ pub(crate) async fn repl(
         };
       }
       Ok(ReadlineEvent::Eof) | Ok(ReadlineEvent::Interrupted) => break,
-      Err(e) => todo!(),
+      Err(e) => {
+        let _ = writeln!(stdout, "Error reading command line: {e}");
+      }
     };
   }
 
