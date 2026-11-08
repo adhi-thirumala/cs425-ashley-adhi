@@ -57,7 +57,7 @@ pub async fn put(
   }
 }
 
-fn get_replicas(
+pub fn get_replicas(
   k: &String,
   config: &Config,
   ring: &Ring,
@@ -298,7 +298,7 @@ async fn request_write(
   // ack the write
 }
 
-async fn connect(
+pub async fn connect(
   member: Member,
 ) -> NodeResult<(DkvServiceClient<tonic::transport::Channel>, Member)> {
   tracing::debug!("trying to connect to {}:{}", member.ip, member.port);

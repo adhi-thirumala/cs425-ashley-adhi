@@ -1,3 +1,5 @@
+// there is way more printing to do
+
 use anyhow::{anyhow, bail};
 use tokio::sync::mpsc; // hhhhhhhhhhh
 
@@ -5,14 +7,14 @@ use arc_swap::ArcSwap;
 use clap::{Parser, Subcommand, ValueEnum};
 use dgroup_member::{MembershipListCommand, types::Member};
 use rustyline_async::{Readline, ReadlineEvent};
-use std::io::Write;
+use std::{io::Write, time::SystemTime};
 use tokio::{fs, sync::oneshot};
 
 use crate::{
   db::Store,
-  error::DKVSError,
-  query::{hash, put},
-  types::{Config, Ring},
+  error::{DKVSError, NodeError, Op},
+  query::{connect, get, get_replicas, hash, put},
+  types::{Config, Ring, kv::GetRequest},
 };
 
 #[derive(Debug, Parser)]
@@ -82,8 +84,6 @@ async fn handle_put(
   ring: &Ring,
   membership_sender: &mpsc::Sender<MembershipListCommand>,
 ) -> anyhow::Result<String> {
-  let members = get_alive(&membership_sender).await?;
-
   match put(
     key.clone(),
     fs::read(&filename)
@@ -94,7 +94,7 @@ async fn handle_put(
       })?
       .into(),
     &config.load(),
-    &members,
+    &get_alive(membership_sender).await?,
     &ring,
   )
   .await
@@ -106,6 +106,115 @@ async fn handle_put(
     )),
     Err(e) => bail!("PUT {filename} with key {key} ({}) failed: {e}", hash(&key)),
   }
+}
+
+async fn handle_get(
+  key: &String,
+  filename: &String,
+  config: &ArcSwap<Config>,
+  ring: &Ring,
+  membership_sender: &mpsc::Sender<MembershipListCommand>,
+) -> anyhow::Result<String> {
+  // because i am too lazy to put a proper error for now
+  let res = get(
+    key.clone(),
+    &config.load(),
+    &get_alive(membership_sender).await?,
+    ring,
+  )
+  .await?;
+
+  if let Some(bytes) = res {
+    fs::write(filename, bytes).await?;
+  } else {
+    // nothing was found
+  }
+
+  // adhi is doing something to make returns non shit
+  Ok("poop".into())
+}
+
+async fn handle_ls(
+  key: &String,
+  config: &ArcSwap<Config>,
+  ring: &Ring,
+  membership_sender: &mpsc::Sender<MembershipListCommand>,
+) -> anyhow::Result<String> {
+  // because i am too lazy to put a proper error for now
+  let (replicas, _) = get_replicas(
+    key,
+    &config.load(),
+    ring,
+    &get_alive(membership_sender).await?,
+    Op::Write,
+  )?;
+
+  // adhi is doing something to make returns non shit
+  // also supposed to list VM replicas
+  // this is just a bad print
+  Ok(format!(
+    "Key {key} ({}) is stored at {replicas:#?}",
+    hash(key)
+  ))
+}
+
+async fn handle_liststore(store: &Store) -> anyhow::Result<String> {
+  // because i am too lazy to put a proper error for now
+
+  // machines do not know who they are
+
+  let list = store
+    .get_all()
+    .await?
+    .into_iter()
+    .map(|key| (key.clone(), hash(&key)))
+    .collect::<Vec<_>>();
+
+  Ok("Poop".into())
+}
+
+async fn handle_getfromreplica(
+  vm: String, // i suspect this is an annoying string for us
+  key: String,
+  filename: String,
+) -> anyhow::Result<String> {
+  // connect to the VM
+  let member = Member {
+    ip: "0.0.0.0".parse().unwrap(),
+    port: 0,
+    timestamp: SystemTime::now(),
+  }; // haha
+
+  // send the get for key
+  let resp = connect(member)
+    .await?
+    .0
+    .get(tonic::Request::new(GetRequest {
+      key: key,
+      value: true,
+    }))
+    .await
+    .map_err(|e| NodeError::Rpc {
+      member,
+      source: Box::new(e),
+    })?
+    .into_inner()
+    .entry;
+
+  // write into filename
+  if let Some(entry) = resp {
+    fs::write(filename, entry.value).await?;
+  } else {
+    // return not found
+  }
+
+  Ok("Poop".into())
+}
+
+async fn handle_listmemids(ring: &Ring) -> anyhow::Result<String> {
+  ring.into_iter().collect::<Vec<_>>();
+
+  Ok("Poop".into())
 }
 
 // --help is automatically generated -- but it seems i did it wrong
@@ -131,10 +240,14 @@ pub(crate) async fn repl(
             Commands::Put { key, filename } => {
               handle_put(&key, &filename, &config, &ring, &membership_sender).await
             }
-            Commands::Get { key, filename } => todo!(),
-            Commands::Ls { key } => todo!(),
-            Commands::Liststore => todo!(),
-            Commands::Getfromreplica { vm, key, filename } => todo!(),
+            Commands::Get { key, filename } => {
+              handle_get(&key, &filename, &config, &ring, &membership_sender).await
+            }
+            Commands::Ls { key } => handle_ls(&key, &config, &ring, &membership_sender).await,
+            Commands::Liststore => handle_liststore(&store).await,
+            Commands::Getfromreplica { vm, key, filename } => {
+              handle_getfromreplica(vm, key, filename).await
+            }
             Commands::ListMemIds => todo!(),
             Commands::Multiput { key, vms } => todo!(),
             Commands::ConsistencyMode { mode } => todo!(),

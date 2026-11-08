@@ -18,6 +18,7 @@ static PUT: &str = "INSERT INTO kv (key, value, time, last_ip, last_port) VALUES
     WHERE (excluded.time, excluded.last_ip, excluded.last_port) > (kv.time, kv.last_ip, kv.last_port);";
 
 static GET: &str = "SELECT time, last_ip, last_port, value FROM kv WHERE key = ?1;";
+static GET_ALL_KEYS: &str = "SELECT key FROM kv";
 static GET_TIME: &str = "SELECT time, last_ip, last_port FROM kv WHERE key = ?1;";
 static CLEAR: &str = "DELETE FROM kv";
 
@@ -107,6 +108,20 @@ impl Store {
         .transpose()?,
     })
   }
+
+  pub async fn get_all(&self) -> Result<Vec<String>> {
+    let mut rows = self
+      .db
+      .connect()?
+      .query(GET_ALL_KEYS, ())
+      .await?;
+    let mut keys = vec![];
+    while let Some(row) = rows.next().await? {
+      keys.push(row.get(0)?)
+    }
+    Ok(keys)
+  }
+
   pub async fn clear(&self) -> Result<()> {
     concurrent!(self.db, CLEAR, ());
   }
