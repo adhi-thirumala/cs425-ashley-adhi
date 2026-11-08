@@ -36,6 +36,7 @@ pub(crate) enum DKVSError {
 
   #[error("failed to query membership list with error {error}")]
   MembershipError { error: String },
+  
   #[error(transparent)]
   Connect(#[from] crate::error::NodeError),
 

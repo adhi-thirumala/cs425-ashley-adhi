@@ -1,16 +1,13 @@
-// there is way more printing to do
-
 use anyhow::anyhow;
-use bytes::Bytes;
-use hickory_resolver::Resolver;
-use tokio::{sync::mpsc, task::JoinSet};
-
 use arc_swap::ArcSwap;
+use bytes::Bytes;
 use clap::{Parser, Subcommand, ValueEnum};
 use dgroup_member::{MembershipListCommand, types::Member};
+use hickory_resolver::Resolver;
 use rustyline_async::{Readline, ReadlineEvent};
 use std::{io::Write, time::SystemTime};
 use tokio::{fs, sync::oneshot};
+use tokio::{sync::mpsc, task::JoinSet};
 
 use crate::{
   db::Store,
@@ -89,7 +86,6 @@ async fn write_to_file(filename: &String, bytes: Bytes) -> Result<()> {
   )
 }
 
-// maybe too many ?s
 async fn get_alive(membership_sender: &mpsc::Sender<MembershipListCommand>) -> Result<Vec<Member>> {
   let (sender, receive) = oneshot::channel();
   membership_sender
@@ -146,14 +142,20 @@ async fn handle_get(
   )
   .await?;
 
-  if let Some(bytes) = res {
-    write_to_file(filename, bytes).await?;
+  if let Some(entry) = res {
+    write_to_file(filename, entry.value).await?;
     Ok(format!(
-      "Successful GET, value for {key} ({}) stored at {filename}",
+      "Successful GET, version ({}, {}, {}) value for {key} ({}) stored at {filename}",
+      entry.timestamp,
+      entry.addr,
+      entry.port,
       hash(key)
     ))
   } else {
-    Ok(format!("Successful GET, no value was found"))
+    Ok(format!(
+      "Successful GET, value for {key} ({}) was NOT FOUND",
+      hash(key)
+    ))
   }
 }
 
@@ -189,47 +191,6 @@ async fn handle_liststore(store: &Store) -> Result<String> {
     .collect::<Vec<_>>();
 
   Ok(format!("Keys (hash) stored at {me}\n{list:#?}"))
-}
-
-async fn handle_getfromreplica(
-  vm: String, // i suspect this is an annoying string for us
-  key: String,
-  filename: String,
-) -> Result<String> {
-  // connect to the VM
-  let member = Member {
-    ip: "0.0.0.0".parse().unwrap(),
-    port: 0,
-    timestamp: SystemTime::now(),
-  }; // haha
-
-  // send the get for key
-  let resp = connect(member)
-    .await?
-    .0
-    .get(tonic::Request::new(GetRequest {
-      key: key.clone(),
-      value: true,
-    }))
-    .await
-    .map_err(|e| NodeError::Rpc {
-      member,
-      source: Box::new(e),
-    })?
-    .into_inner()
-    .entry;
-
-  if let Some(entry) = resp {
-    write_to_file(&filename, entry.value).await?;
-    Ok(format!(
-      "Successful GET from replica {vm} for {key}, result stored at {filename}"
-    ))
-  } else {
-    // return not found
-    Ok(format!(
-      "Successful GET from replica {vm} for {key}, no value found"
-    ))
-  }
 }
 
 async fn handle_listmemids(ring: &Ring) -> Result<String> {
@@ -328,10 +289,17 @@ pub(crate) async fn repl(
               )
               .await;
               match value {
-                Ok(resp) => match resp.entry {
+                Ok(resp) => match resp.0.entry {
                   Some(entry) => fs::write(&filename, entry.value)
                     .await
-                    .map(|_| format!("WROTE KEY {key} TO FILE {filename} from {vm}:{port}"))
+                    .map(|_| {
+                      format!(
+                        "Wrote key {key} to file {filename} from {vm}:{port} with version ({}, {}, {})",
+                        entry.timestamp,
+                        entry.addr,
+                        entry.port
+                      )
+                    })
                     .map_err(|e| DKVSError::Io {
                       path: filename.into(),
                       source: e,
