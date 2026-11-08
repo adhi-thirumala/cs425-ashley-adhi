@@ -50,9 +50,10 @@ impl DkvService for DkvServer {
       .put(&request.key, &entry)
       .await
       .map_err(|e| tonic::Status::internal(e.to_string()))?;
-    tracing::info!("responded get key {} with key {:#?}", request.key, entry);
+    tracing::info!("responded put key {} with key {:#?}", request.key, entry);
     Ok(PutResponse { ack: true }.into())
   }
+
   async fn multi_put(
     &self,
     request: tonic::Request<MultiPutRequest>,

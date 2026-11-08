@@ -95,7 +95,7 @@ pub(crate) async fn get_from_member(
   member: Member,
   k: String,
   value: bool,
-) -> NodeResult<GetResponse> {
+) -> NodeResult<(GetResponse, Member)> {
   connect(member)
     .await?
     .0
@@ -105,7 +105,7 @@ pub(crate) async fn get_from_member(
       member,
       source: Box::new(e),
     })
-    .map(|resp| resp.into_inner())
+    .map(|resp| (resp.into_inner(), member))
 }
 
 pub fn get_replicas(
@@ -177,6 +177,7 @@ async fn request_get(
 ) -> Result<Option<Entry>> {
   let (replicas, needed) = get_replicas(&k, config, ring, &members, Op::Read, true)?;
   let conn_amount = replicas.len();
+  tracing::info!("Contacting {conn_amount} replicas: {replicas:#?}");
   let mut vt_pairs = replicas
     .into_iter()
     .map(|member| {
@@ -191,7 +192,15 @@ async fn request_get(
     && let Some(val) = vt_pairs.join_next().await
   {
     match val {
-      Ok(Ok(resp)) => results.push(resp),
+      Ok(Ok(resp)) => {
+        let status = if let Some(entry) = &resp.0.entry {
+          format!("present with timestamp {}", entry.timestamp)
+        } else {
+          format!("absent")
+        };
+        tracing::info!("Received response from {}, key {k} is {status}", resp.1);
+        results.push(resp.0);
+      }
       Ok(Err(e)) => {
         tracing::error!("{e}");
         errors.push(e);
@@ -226,6 +235,7 @@ async fn request_get(
     let cons = *config.consistency.read().unwrap();
     if let crate::types::Consistency::Eventual { read_repair: true } = cons {
       tokio::spawn({
+        let k = k.clone();
         let mut results = results.clone();
         let config = config.clone();
         let ring = ring.clone();
@@ -234,7 +244,15 @@ async fn request_get(
         async move {
           while let Some(val) = vt_pairs.join_next().await {
             match val {
-              Ok(Ok(resp)) => results.push(resp),
+              Ok(Ok(resp)) => {
+                let status = if let Some(entry) = &resp.0.entry {
+                  format!("present with timestamp {}", entry.timestamp)
+                } else {
+                  format!("absent")
+                };
+                tracing::info!("Received response from {}, key {k} is {status}", resp.1);
+                results.push(resp.0);
+              }
               Ok(Err(e)) => tracing::error!("{e}"),
               Err(e) => {
                 let error = NodeError::Join(e);
@@ -245,15 +263,40 @@ async fn request_get(
           // maximum is None when there was nothing to read (not timeout or failed quorum)
           // so we have nothing to read repair
           if let Some(entry) = get_newest(results) {
-            match request_write(k, entry, &config, &members, &ring).await {
-              Ok(nodes) => tracing::info!("Nodes {nodes:?} acknowledged read repair"),
+            tracing::info!(
+              "Performing read repair with value timestamped with {}",
+              entry.timestamp
+            );
+            match request_write(
+              k,
+              entry,
+              &config,
+              &members,
+              &ring,
+            )
+            .await
+            {
+              Ok(nodes) => tracing::info!("Nodes {nodes:?} acknowledged read repair"), // this only prints the first quorum of read repair acks, but idgaf
               Err(e) => tracing::error!("read repair had error {e}"),
             }
           }
         }
       });
     }
-    Ok(get_newest(results))
+    let newest = get_newest(results);
+    if let Some(entry) = &newest {
+      tracing::info!(
+        "Get request for {k} succeeded, value timestamp {}",
+        entry.timestamp
+      );
+    } else {
+      tracing::info!(
+        "Get request for {k} succeeded, value does not exist at >={} replicas",
+        needed
+      );
+    }
+
+    Ok(newest)
   }
 }
 
@@ -373,7 +416,7 @@ async fn read_linearizable(
   config: &Config,
   members: &Vec<Member>,
   ring: &Ring,
-) -> Result<Option<Bytes>> {
+) -> Result<Option<Entry>> {
   let entry = match request_get(k.clone(), true, &config, members, ring).await? {
     Some(entry) => entry,
     None => return Ok(None), // if there isnt anything when we read - its a valid ordering, also the
@@ -413,8 +456,6 @@ async fn read_eventual(
   config: &Config,
   members: &Vec<Member>,
   ring: &Ring,
-) -> Result<Option<Bytes>> {
-  request_get(k.clone(), true, &config, members, ring)
-    .await
-    .map(|result| result.map(|entry| entry.value))
+) -> Result<Option<Entry>> {
+  request_get(k.clone(), true, &config, members, ring).await
 }

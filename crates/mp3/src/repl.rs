@@ -1,5 +1,3 @@
-// there is way more printing to do
-
 use anyhow::anyhow;
 use bytes::Bytes;
 use hickory_resolver::Resolver;
@@ -7,6 +5,7 @@ use tokio::{sync::mpsc, task::JoinSet};
 
 use clap::{Parser, Subcommand, ValueEnum};
 use dgroup_member::{MembershipListCommand, types::Member};
+use hickory_resolver::Resolver;
 use rustyline_async::{Readline, ReadlineEvent};
 use std::{
   collections::HashMap,
@@ -16,6 +15,7 @@ use std::{
 };
 use tokio::{fs, sync::oneshot};
 use xxhash_rust::xxh3::Xxh3;
+use tokio::{sync::mpsc, task::JoinSet};
 
 use crate::{
   db::Store,
@@ -88,7 +88,6 @@ async fn write_to_file(filename: &String, bytes: Bytes) -> Result<()> {
   )
 }
 
-// maybe too many ?s
 async fn get_alive(membership_sender: &mpsc::Sender<MembershipListCommand>) -> Result<Vec<Member>> {
   let (sender, receive) = oneshot::channel();
   membership_sender
@@ -145,14 +144,20 @@ async fn handle_get(
   )
   .await?;
 
-  if let Some(bytes) = res {
-    write_to_file(filename, bytes).await?;
+  if let Some(entry) = res {
+    write_to_file(filename, entry.value).await?;
     Ok(format!(
-      "Successful GET, value for {key} ({}) stored at {filename}",
+      "Successful GET, version ({}, {}, {}) value for {key} ({}) stored at {filename}",
+      entry.timestamp,
+      entry.addr,
+      entry.port,
       hash(key)
     ))
   } else {
-    Ok(format!("Successful GET, no value was found"))
+    Ok(format!(
+      "Successful GET, value for {key} ({}) was NOT FOUND",
+      hash(key)
+    ))
   }
 }
 
