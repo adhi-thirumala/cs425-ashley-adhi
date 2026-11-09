@@ -47,7 +47,9 @@
 - Cluster: 10 VMs (fa26-cs425-c001…c010, 2 vCPU each), N = 5, one `dkvs` server per VM, healthy cluster (no failures).
 - Clients: client _i_ runs on VM _i_ (k clients → VMs 1…k). Each client is a closed loop with one outstanding operation; all clients start at the same wall-clock instant and run for #durations s.
 - Client code path: `crates/mp3/src/bin/bench.rs` calls the unmodified coordinator functions `query::get` / `query::put` (same ABD / quorum / read-repair code the REPL uses). Servers are the normal `dkvs` binary.
-- Preload: 100,000 keys (`key0`…`key99999`), 1 KiB values, tag (timestamp 1, "preload"). Built offline with `bench makedb`, which writes each VM's `dkvs.db` through the real `db::Store` and places each key on exactly its 5 ring replicas (same `get_replicas` the coordinator uses). Each phase starts by stopping every node, restoring the pristine preloaded DB on every replica and restarting the cluster (equivalent to a mode switch, which clears all stores, plus a complete preload). The Eventual R=1,W=1 and R=2,W=2 uniform runs share one preload.
+- Preload: 100,000 keys (`key0`…`key99999`), 1 KiB values, tag (timestamp 1, "preload"). Built offline with `bench makedb`, which writes each VM's `dkvs.db` through the real `db::Store` and places each key on exactly its 5 ring replicas (same `get_replicas` the coordinator uses). Restoring means stopping every node, copying the pristine preloaded DB onto every replica and restarting the cluster (equivalent to a mode switch, which clears all stores, plus a complete preload). The Strong runs and the first 13 Eventual R=1,W=1 runs restored once per phase; every run from 22:27 on (R=1,W=1 with 8 and 10 clients in rep 3, all R=2,W=2 and read-repair runs) restored before the run.
+- Code version: replica commits with `PRAGMA synchronous = OFF` and `temp_store = MEMORY` (no fsync; acknowledged writes are in the OS page cache and survive a process crash), and coordinators reuse one gRPC channel per node. Replicas still open a turso connection per operation.
+- Discarded runs: 8 runs (all R=2,W=2 of rep 1 and the first of rep 2, plus R=1,W=1 8 and 10 clients of rep 3) ran while replicas on VM2, VM3, VM8 and VM10 had stopped answering puts (turso commit wedged after cancelled in-flight puts); they were discarded and re-run on a freshly restarted cluster.
 - Mode: the consistency mode is applied by the coordinator (the client process), which is where ABD, quorum sizes and read repair run; replica servers handle Get/Put identically in every mode.
 - Workload: 50% get / 50% put, 1 KiB unique values (client id + sequence number prefix, seeded random tail).
   Uniform: key uniform over all 100,000 keys. Hot: 99% of ops pick one of `key0`…`key9`, 1% pick uniformly from the rest.
@@ -122,7 +124,7 @@
 )
 
 == Raw runs
-Degraded disks: VMs where 50 synchronous 4 KiB writes took > 1 s right before or after the run (healthy VMs take ≈ 0.1 s). The course VMs' shared storage degraded intermittently and host-side (it persisted across a VM reboot): every Strong run saw healthy disks, while the Eventual and read-repair runs (05:59–08:00) saw slow disks on VMs 1, 3–10 at various times. Every replica put fsyncs, so runs touching those replicas are slower and noisier.
+Degraded disks: VMs where 50 synchronous 4 KiB writes took > 1 s right before or after the run (healthy VMs take ≈ 0.1 s); the course VMs' shared storage degrades intermittently. Replica puts no longer fsync in this code version, so slow disks affect these runs far less than in the earlier fsync-per-put runs.
 #table(
   columns: 10, inset: 4pt, align: right, stroke: 0.4pt,
   table.header([Exp], [Config], [Clients], [Rep], [Throughput ops/s], [Mean latency ms], [OK ops], [Failed ops], [GET not found], [Degraded disks (VMs)]),

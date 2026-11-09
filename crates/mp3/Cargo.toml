@@ -24,7 +24,7 @@ rustyline-async.workspace = true
 local-ip-address.workspace = true
 thiserror.workspace = true
 toml.workspace = true
-turso.workspace = true
+rocksdb.workspace = true
 xxhash-rust = { version = "0.8.19", features = ["xxh3"]}
 
 [build-dependencies]

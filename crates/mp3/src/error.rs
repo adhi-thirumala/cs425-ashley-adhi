@@ -32,7 +32,7 @@ pub(crate) enum DKVSError {
     source: std::io::Error,
   },
   #[error(transparent)]
-  Db(#[from] turso::Error),
+  Db(#[from] rocksdb::Error),
 
   #[error("failed to query membership list with error {error}")]
   MembershipError { error: String },
