@@ -34,8 +34,20 @@ Eventual consistency timestamps are the current UNIX epoch system time at write.
 
 For both consistency modes, ties are broken on (timestamp, ip, port).
 
-== Recovery
-adhi - turso
+== Storage and Durability
+Turso was our storage engine. It is a reimplementation of SQLite in Rust. It's backwards compatible, but has nice integrations into the general async Rust/Tokio ecosystem to play nicely with Rust futures etc. It also implements support for `io_uring` such that file operations are not blocking (as is the case with Tokio since epoll auto-marks FDs that map to the filesystem as ready automatically). SQLite's main bottleneck is that it doesnt support concurrent writes (which would be a large issue for DKVS); Turso has the `BEGIN CONCURRENT` keywords to start MVCC transcations (similar to Postgres). We have one table in Turso, it is made with the following statement
+```sql
+CREATE TABLE IF NOT EXISTS kv (
+    key TEXT PRIMARY KEY,
+    value BLOB NOT NULL,
+    time INT NOT NULL,
+    last_ip TEXT NOT NULL,
+    last_port INT NOT NULL
+);
+```
+This functions as our key, value store as well as a way to track timestamps.
+When running benchmarks, the agent noticed that `fsync` would randomly become 100x slower. Our working theory is that some of our VMs are noisy-neighboring each other, as they are using the same physical disks on the same host. To get around this, we removed synchronous mode from each connection and set the `temp_store` to memory. This means that each committed transaction doesn't have to `fsync` and each connection's temporary DB is not on the file. This minimizes the `fsync` per operations. However, this doesn't violate the crash guarantees in the spec, since we still make sure data is persisted to the page cache. Our solution is not power-loss crash consistent, but is process-kill crash consistent.
+
 
 == Read repair
 Reading under eventual consistency with read repair runs in the same path as eventual consistency without read repair, but spawns a Tokio task to perform asynchronous background read repair.  We determine the replicas for a key, connect to them, and collect them into  JoinSet.  Then, we await the futures until 1) we've received R responses or 2) all connections have either responded or timed out.
@@ -45,7 +57,7 @@ If we're received R responses, we spawn a Tokio task to continue awaiting the re
 Otherwise, we have not reached R responses and thus we have not reached quorum.  We do not have a value we can reliably repair other nodes with.  Thus, we do not perform read repair.
 
 = LLM use
-LLMs helped us fight the Rust language and reach heaven.  It did not write any code.  It was helped us better utilize the Rust language and also strengthen our understanding of distributed systems because we wrote the code ourselves.
+LLMs helped us fight the Rust language and reach heaven.  It did not write any code.  It was helped us better utilize the Rust language and also strengthen our understanding of distributed systems because we wrote the code ourselves. We also used the LLM for benchmarking at the end. It noticed the `fsync` regressions and helped us performance engineer our solution (ideas such as channel caching/pooling). The documentation for libraries we used (notably, Turso) were quite bad. Pointing the LLM at crate source functioned as a much beter source of documentation. It also helped us avoid anti-patterns in the language.
 
 // - $<300$ words
 // - beneficial or not

@@ -205,6 +205,7 @@ async fn handle_getfromreplica(
   key: String,
   filename: String,
   port: u16,
+  config: &Config,
 ) -> Result<String> {
   let ip = Resolver::builder_tokio()?
     .build()?
@@ -221,6 +222,7 @@ async fn handle_getfromreplica(
     },
     key.clone(),
     true,
+    config,
   )
   .await;
   match value {
@@ -270,22 +272,26 @@ async fn handle_listmemids(
 async fn handle_consistency_mode(
   membership_sender: &mpsc::Sender<MembershipListCommand>,
   mode: Consistency,
+  config: &Config,
 ) -> Result<String> {
   let mode: Mode = mode.into();
   let mut tasks = get_alive(&membership_sender)
     .await?
     .into_iter()
-    .map(|member| async move {
-      connect(member)
-        .await?
-        .0
-        .mode(ModeRequest { mode: mode.into() })
-        .await
-        .map_err(|e| NodeError::Rpc {
-          member,
-          source: Box::new(e),
-        })?;
-      Ok::<_, NodeError>(member)
+    .map(|member| {
+      let config = config.clone();
+      async move {
+        connect(member, &config)
+          .await?
+          .0
+          .mode(ModeRequest { mode: mode.into() })
+          .await
+          .map_err(|e| NodeError::Rpc {
+            member,
+            source: Box::new(e),
+          })?;
+        Ok::<_, NodeError>(member)
+      }
     })
     .collect::<JoinSet<_>>();
   let mut acks = Vec::with_capacity(tasks.len());
@@ -309,14 +315,16 @@ async fn handle_multiput(
   members: Vec<u16>,
   key: String,
   number_map: &HashMap<u16, Member>,
+  config: &Config,
 ) -> Result<String> {
   let mut tasks = members
     .into_iter()
     .map(|machine_num| {
       let key = key.clone();
       let member = number_map[&machine_num].clone();
+      let config = config.clone();
       async move {
-        connect(member)
+        connect(member, &config)
           .await?
           .0
           .multi_put(MultiPutRequest { key })
@@ -383,11 +391,13 @@ pub(crate) async fn repl(
               port,
               key,
               filename,
-            } => handle_getfromreplica(vm, key, filename, port).await,
+            } => handle_getfromreplica(vm, key, filename, port, &config).await,
             Commands::ListMemIds => handle_listmemids(&membership_sender, &ring).await,
-            Commands::Multiput { key, vms } => handle_multiput(vms, key, &number_map).await,
+            Commands::Multiput { key, vms } => {
+              handle_multiput(vms, key, &number_map, &config).await
+            }
             Commands::ConsistencyMode { mode } => {
-              handle_consistency_mode(&membership_sender, mode).await
+              handle_consistency_mode(&membership_sender, mode, &config).await
             }
             Commands::Exit => break,
           },

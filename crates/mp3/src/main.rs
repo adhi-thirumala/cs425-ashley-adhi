@@ -27,7 +27,7 @@ use tonic::transport::Server;
 
 use crate::{
   repl::repl,
-  types::{Config, kv::dkv_service_server::DkvServiceServer, new_ring},
+  types::{Config, kv::dkv_service_server::DkvServiceServer, new_conn_map, new_ring},
 };
 
 macro_rules! handle_result {
@@ -72,6 +72,7 @@ async fn main() -> anyhow::Result<()> {
   let store = Store::new("dkvs.db").await;
   let (ring, number_map) = new_ring(&args.machines).await?;
   let consistency = Arc::new(RwLock::new(types::Consistency::Strong));
+  let channels = Arc::new(new_conn_map(&ring)?);
   let config = Config {
     consistency: consistency.clone(),
     replication: args.replication,
@@ -81,6 +82,7 @@ async fn main() -> anyhow::Result<()> {
     port: args.port as u32,
     r: args.r,
     w: args.w,
+    channels,
   };
   let introducer: Machine = toml::from_str(&tokio::fs::read_to_string(args.introducer).await?)?;
   let (tx, rx) = mpsc::channel(BUF_SIZE);
