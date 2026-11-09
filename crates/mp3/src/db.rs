@@ -1,14 +1,8 @@
 use crate::error::Result;
 use crate::types::{Entry, kv::GetResponse};
 use bytes::Bytes;
-use rocksdb::{DB, IteratorMode, Options, WriteBatch};
-use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
-
-/// Number of striped locks used to serialize conditional puts on a per-key basis
-/// (contention is reduced 256x versus a single global lock, while keeping the
-/// read-compare-write inside `put` atomic per key).
-const STRIPES: usize = 256;
+use rocksdb::{ErrorKind, IteratorMode, Options, TransactionDB, TransactionDBOptions, WriteBatchWithTransaction};
+use std::sync::Arc;
 
 // Value encoding (one RocksDB value per key). Every key's value is a single
 // flat byte buffer laid out as:
@@ -56,29 +50,23 @@ fn decode(bytes: &[u8]) -> (u64, String, u32, Vec<u8>) {
   (timestamp, addr, port, value)
 }
 
+/// RocksDB pessimistic transactions: `get_for_update(key, exclusive = true)` takes RocksDB's
+/// own row lock on the key, held until commit, so the read-compare-write in `put` is atomic
+/// per key without any locking of our own.
 #[derive(Clone)]
 pub struct Store {
-  db: Arc<DB>,
-  stripes: Arc<[Mutex<()>; STRIPES]>,
+  db: Arc<TransactionDB>,
 }
 
 impl Store {
   pub async fn new(file_name: &str) -> Self {
     let mut opts = Options::default();
     opts.create_if_missing(true);
-    // WAL is on by default (disable_wal = false); default write options leave
-    // sync = false, so acknowledged writes land in the OS page cache, no fsync.
-    let db = DB::open(&opts, file_name).expect("failed to open RocksDB");
-    Store {
-      db: Arc::new(db),
-      stripes: Arc::new(std::array::from_fn(|_| Mutex::new(()))),
-    }
-  }
-
-  fn stripe(&self, key: &str) -> &Mutex<()> {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    key.hash(&mut h);
-    &self.stripes[(h.finish() as usize) % STRIPES]
+    // WAL is on by default; default write options leave sync = false, so acknowledged writes
+    // land in the OS page cache, no fsync. Default lock timeout (1 s) applies to row locks.
+    let db = TransactionDB::open(&opts, &TransactionDBOptions::default(), file_name)
+      .expect("failed to open RocksDB TransactionDB");
+    Store { db: Arc::new(db) }
   }
 
   /// Conditional upsert: write only if the key is absent or the new
@@ -87,22 +75,29 @@ impl Store {
   /// old SQL `WHERE (excluded.time, excluded.last_ip, excluded.last_port) >
   /// (kv.time, kv.last_ip, kv.last_port)`.
   pub async fn put(&self, key: &str, entry: &Entry) -> Result<()> {
-    // RocksDB calls are synchronous and microsecond-scale; the stripe lock is
-    // never held across an `.await` (there is none here).
-    let _guard = self.stripe(key).lock().expect("stripe mutex poisoned");
-    let new_tag = (entry.timestamp, entry.addr.as_str(), entry.port);
-    match self.db.get(key)? {
-      Some(existing) => {
-        let (t, a, p) = decode_tag(&existing);
-        if new_tag > (t, a, p) {
-          self.db.put(key, encode(entry))?;
+    // No awaits inside: the transaction (and its row lock) lives entirely in this sync block.
+    loop {
+      let txn = self.db.transaction();
+      let res = (|| {
+        let write = match txn.get_for_update(key, true)? {
+          Some(existing) => {
+            let (t, a, p) = decode_tag(&existing);
+            (entry.timestamp, entry.addr.as_str(), entry.port) > (t, a, p)
+          }
+          None => true,
+        };
+        if write {
+          txn.put(key, encode(entry))?;
         }
-      }
-      None => {
-        self.db.put(key, encode(entry))?;
+        txn.commit()
+      })();
+      match res {
+        Ok(()) => return Ok(()),
+        // row-lock wait timed out or lock busy: another put on this key holds it; retry
+        Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::Busy) => continue,
+        Err(e) => return Err(e.into()),
       }
     }
-    Ok(())
   }
 
   pub async fn get(&self, key: &str, value: bool) -> Result<GetResponse> {
@@ -131,7 +126,7 @@ impl Store {
   }
 
   pub async fn clear(&self) -> Result<()> {
-    let mut batch = WriteBatch::default();
+    let mut batch = WriteBatchWithTransaction::<true>::default();
     for item in self.db.iterator(IteratorMode::Start) {
       let (k, _) = item?;
       batch.delete(k);
