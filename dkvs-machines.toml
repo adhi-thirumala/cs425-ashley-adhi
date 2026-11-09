@@ -1,0 +1,49 @@
+[[machines]]
+hostname = "fa26-cs425-c001.cs.illinois.edu"
+port = 8081
+machine_number = 1
+
+[[machines]]
+hostname = "fa26-cs425-c002.cs.illinois.edu"
+port = 8081
+machine_number = 2
+
+[[machines]]
+hostname = "fa26-cs425-c003.cs.illinois.edu"
+port = 8081
+machine_number = 3
+
+[[machines]]
+hostname = "fa26-cs425-c004.cs.illinois.edu"
+port = 8081
+machine_number = 4
+
+[[machines]]
+hostname = "fa26-cs425-c005.cs.illinois.edu"
+port = 8081
+machine_number = 5
+
+[[machines]]
+hostname = "fa26-cs425-c006.cs.illinois.edu"
+port = 8081
+machine_number = 6
+
+[[machines]]
+hostname = "fa26-cs425-c007.cs.illinois.edu"
+port = 8081
+machine_number = 7
+
+[[machines]]
+hostname = "fa26-cs425-c008.cs.illinois.edu"
+port = 8081
+machine_number = 8
+
+[[machines]]
+hostname = "fa26-cs425-c009.cs.illinois.edu"
+port = 8081
+machine_number = 9
+
+[[machines]]
+hostname = "fa26-cs425-c010.cs.illinois.edu"
+port = 8081
+machine_number = 10

@@ -22,7 +22,7 @@ session="machine-$machine"
 
 tmux kill-session -t "$session" 2>/dev/null || true
 pkill -x dgrep 2>/dev/null || true
-pkill -x dgroup-member 2>/dev/null || true
+pkill -x dkvs 2>/dev/null || true
 sleep 0.2
 
 rust_env=""
@@ -31,7 +31,7 @@ if [[ -n "$rust_log" ]]; then
 fi
 
 printf -v member_cmd \
-    'exec %s./dgroup-member --port %q --machine-num %q --config dgroup-config.toml' \
+    'exec %s./dkvs --port %q --machine-num %q --machines dkvs-machines.toml --introducer dgroup-config.toml' \
     "$rust_env" "$dgroup_port" "$machine"
 printf -v tail_cmd 'exec tail -F %q' "machine.$machine.log"
 printf -v dgrep_cmd \

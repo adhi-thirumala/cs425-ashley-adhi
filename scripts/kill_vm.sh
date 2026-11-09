@@ -10,10 +10,10 @@ host="425-VM$machine"
 session="machine-$machine"
 
 stopped_pids=$(ssh "$host" "
-    pids=\"\$(pgrep -x dgrep; pgrep -x dgroup-member)\"
+    pids=\"\$(pgrep -x dgrep; pgrep -x dkvs)\"
     tmux kill-session -t '$session' 2>/dev/null || true
     pkill -x dgrep 2>/dev/null || true
-    pkill -x dgroup-member 2>/dev/null || true
+    pkill -x dkvs 2>/dev/null || true
     echo \"\$pids\"
 ")
 

@@ -1,0 +1,278 @@
+//! Benchmark client for the MP3 report measurements (LLM-written test harness, not part of DKVS).
+//!
+//! Reuses the DKVS coordinator code (`query::get` / `query::put`) unchanged, so every operation
+//! runs the exact same ABD / quorum / read-repair path as a `get`/`put` typed into the REPL.
+//!
+//! Subcommands:
+//! - `makedb` : build every VM's preloaded `dkvs.db` locally, through `db::Store`
+//! - `run`    : one closed-loop client (one outstanding op), prints one JSON line of stats
+#![allow(dead_code)]
+
+#[path = "../constants.rs"]
+mod constants;
+#[path = "../db.rs"]
+mod db;
+#[path = "../error.rs"]
+mod error;
+#[path = "../query.rs"]
+mod query;
+#[path = "../repl.rs"]
+mod repl;
+#[path = "../types.rs"]
+mod types;
+
+use std::{
+  collections::HashMap,
+  path::PathBuf,
+  sync::{Arc, RwLock},
+  time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use bytes::Bytes;
+use clap::{Parser, Subcommand, ValueEnum};
+use dgroup_member::types::Member;
+use rand::{RngExt, SeedableRng, rngs::StdRng};
+use tokio::task::JoinSet;
+
+use crate::types::{Config, Consistency, Ring, kv, new_ring};
+
+#[derive(Clone, Copy, ValueEnum, Debug)]
+enum ModeArg {
+  Strong,
+  Eventual,
+  EventualRr,
+}
+
+impl ModeArg {
+  fn consistency(self) -> Consistency {
+    match self {
+      ModeArg::Strong => Consistency::Strong,
+      ModeArg::Eventual => Consistency::Eventual { read_repair: false },
+      ModeArg::EventualRr => Consistency::Eventual { read_repair: true },
+    }
+  }
+}
+
+#[derive(Clone, Copy, ValueEnum, Debug)]
+enum Workload {
+  /// keys chosen uniformly from the whole key range
+  Uniform,
+  /// 99% of ops pick one of the first 10 keys, 1% pick from the rest
+  Hot,
+}
+
+#[derive(Parser)]
+struct Args {
+  #[arg(long, default_value = "dkvs-machines.toml")]
+  machines: PathBuf,
+  #[command(subcommand)]
+  cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+  /// build each VM's preloaded `dkvs.db` locally (through `db::Store`) holding exactly the keys
+  /// the ring assigns to that VM; files land in <out>/vm<N>/
+  Makedb {
+    #[arg(long)]
+    out: PathBuf,
+    #[arg(long, default_value_t = 100_000)]
+    keys: u64,
+    #[arg(long, default_value_t = 1024)]
+    value_size: usize,
+  },
+  Run {
+    #[arg(long, value_enum)]
+    mode: ModeArg,
+    #[arg(long, default_value_t = 1)]
+    r: usize,
+    #[arg(long, default_value_t = 1)]
+    w: usize,
+    #[arg(long, value_enum)]
+    workload: Workload,
+    #[arg(long, default_value_t = 100_000)]
+    keys: u64,
+    #[arg(long)]
+    client_id: u32,
+    #[arg(long)]
+    seed: u64,
+    #[arg(long, default_value_t = 180)]
+    duration: u64,
+    /// unix epoch milliseconds at which to start issuing operations (aligns all clients)
+    #[arg(long)]
+    start_at: u64,
+    #[arg(long, default_value_t = 1024)]
+    value_size: usize,
+  },
+}
+
+fn config(consistency: Consistency, r: usize, w: usize) -> Config {
+  Config {
+    consistency: Arc::new(RwLock::new(consistency)),
+    replication: 5,
+    // only used as the writer id in version tags
+    ip: local_ip_address::local_ip().unwrap().to_string(),
+    port: 0,
+    r,
+    w,
+  }
+}
+
+fn key(i: u64) -> String {
+  format!("key{i}")
+}
+
+fn now_ms() -> u64 {
+  SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .unwrap()
+    .as_millis() as u64
+}
+
+async fn makedb(ring: Ring, nums: HashMap<u16, Member>, out: PathBuf, keys: u64, value_size: usize) -> anyhow::Result<()> {
+  // the ring decides placement exactly as the coordinator does (get_replicas with no alive filter)
+  let cfg = config(Consistency::Strong, 1, 1);
+  let mut tasks = JoinSet::new();
+  for (num, me) in nums {
+    let (ring, cfg, dir) = (ring.clone(), cfg.clone(), out.join(format!("vm{num}")));
+    tasks.spawn(async move {
+      tokio::fs::create_dir_all(&dir).await?;
+      let store = db::Store::new(dir.join("dkvs.db").to_str().unwrap()).await;
+      let mut stored = 0u64;
+      for i in 0..keys {
+        let (replicas, _) = query::get_replicas(&key(i), &cfg, &ring, &vec![], error::Op::Write, false)?;
+        if !replicas.iter().any(|m| m.ip == me.ip && m.port == me.port) {
+          continue;
+        }
+        let mut rng = StdRng::seed_from_u64(i);
+        let mut v = vec![0u8; value_size];
+        rng.fill(&mut v[..]);
+        // same tag on every replica; timestamp 1 is older than any later strong or eventual write
+        let entry = kv::Entry { value: Bytes::from(v), timestamp: 1, addr: "preload".into(), port: 0 };
+        store.put(&key(i), &entry).await?;
+        stored += 1;
+      }
+      println!("{{\"vm\":{num},\"keys\":{stored}}}");
+      anyhow::Ok(stored)
+    });
+  }
+  let mut total = 0;
+  while let Some(r) = tasks.join_next().await {
+    total += r??;
+  }
+  anyhow::ensure!(total == keys * 5, "expected {} replica copies, wrote {total}", keys * 5);
+  Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run(
+  ring: Ring,
+  mode: ModeArg,
+  r: usize,
+  w: usize,
+  workload: Workload,
+  keys: u64,
+  client_id: u32,
+  seed: u64,
+  duration: u64,
+  start_at: u64,
+  value_size: usize,
+) -> anyhow::Result<()> {
+  let cfg = config(mode.consistency(), r, w);
+  let members: Vec<Member> = ring.values().copied().collect();
+  let mut rng = StdRng::seed_from_u64(seed);
+
+  let wait = start_at.saturating_sub(now_ms());
+  tokio::time::sleep(Duration::from_millis(wait)).await;
+
+  let end = Instant::now() + Duration::from_secs(duration);
+  let (mut ok_get, mut ok_put, mut err_get, mut err_put, mut not_found) = (0u64, 0u64, 0u64, 0u64, 0u64);
+  let (mut lat_sum_us, mut lat_sq_sum_us) = (0f64, 0f64);
+  let (mut get_lat_us, mut put_lat_us) = (0f64, 0f64);
+  let mut seq = 0u64;
+  let t0 = Instant::now();
+  while Instant::now() < end {
+    let k = match workload {
+      Workload::Uniform => rng.random_range(0..keys),
+      Workload::Hot => {
+        if rng.random_range(0..100) < 99 {
+          rng.random_range(0..10)
+        } else {
+          rng.random_range(10..keys)
+        }
+      }
+    };
+    let is_get = rng.random_bool(0.5);
+    let started = Instant::now();
+    let ok = if is_get {
+      match query::get(key(k), &cfg, &members, &ring).await {
+        Ok(v) => {
+          if v.is_none() {
+            not_found += 1;
+          }
+          true
+        }
+        Err(_) => false,
+      }
+    } else {
+      // unique value: (client, seq) prefix + seeded random tail
+      let mut v = vec![0u8; value_size];
+      rng.fill(&mut v[..]);
+      v[..4].copy_from_slice(&client_id.to_le_bytes());
+      v[4..12].copy_from_slice(&seq.to_le_bytes());
+      seq += 1;
+      query::put(key(k), Bytes::from(v), &cfg, &members, &ring)
+        .await
+        .is_ok()
+    };
+    let us = started.elapsed().as_secs_f64() * 1e6;
+    match (is_get, ok) {
+      (true, true) => {
+        ok_get += 1;
+        get_lat_us += us;
+      }
+      (false, true) => {
+        ok_put += 1;
+        put_lat_us += us;
+      }
+      (true, false) => err_get += 1,
+      (false, false) => err_put += 1,
+    }
+    if ok {
+      lat_sum_us += us;
+      lat_sq_sum_us += us * us;
+    }
+  }
+  let elapsed = t0.elapsed().as_secs_f64();
+  println!(
+    "{{\"client\":{client_id},\"seed\":{seed},\"elapsed\":{elapsed:.3},\"ok_get\":{ok_get},\"ok_put\":{ok_put},\"err_get\":{err_get},\"err_put\":{err_put},\"not_found\":{not_found},\"lat_sum_us\":{lat_sum_us:.1},\"lat_sq_sum_us\":{lat_sq_sum_us:.1},\"get_lat_sum_us\":{get_lat_us:.1},\"put_lat_sum_us\":{put_lat_us:.1}}}"
+  );
+  Ok(())
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+  let args = Args::parse();
+  let (ring, nums) = new_ring(&args.machines).await?;
+  anyhow::ensure!(ring.len() == 10, "expected 10 ring members, got {}", ring.len());
+  match args.cmd {
+    Cmd::Makedb { out, keys, value_size } => makedb(ring, nums, out, keys, value_size).await,
+    Cmd::Run {
+      mode,
+      r,
+      w,
+      workload,
+      keys,
+      client_id,
+      seed,
+      duration,
+      start_at,
+      value_size,
+    } => {
+      run(
+        ring, mode, r, w, workload, keys, client_id, seed, duration, start_at, value_size,
+      )
+      .await
+    }
+  }
+}

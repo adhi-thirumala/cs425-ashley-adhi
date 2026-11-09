@@ -32,7 +32,7 @@ impl DkvService for DkvServer {
       .get(&request.key, request.value)
       .await
       .map_err(|e| tonic::Status::internal(e.to_string()))?;
-    tracing::info!("responded get key {} with value {:#?}", request.key, resp);
+    tracing::info!("responded get key {}", request.key);
     Ok(resp.into())
   }
 
@@ -50,7 +50,7 @@ impl DkvService for DkvServer {
       .put(&request.key, &entry)
       .await
       .map_err(|e| tonic::Status::internal(e.to_string()))?;
-    tracing::info!("responded put key {} with key {:#?}", request.key, entry);
+    tracing::info!("responded put key {}", request.key);
     Ok(PutResponse { ack: true }.into())
   }
 
