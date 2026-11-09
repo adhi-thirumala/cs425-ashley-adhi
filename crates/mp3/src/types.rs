@@ -5,20 +5,27 @@ pub(crate) mod kv {
 use std::{
   collections::{BTreeMap, HashMap},
   hash::{Hash, Hasher},
+  net::SocketAddr,
   path::PathBuf,
   sync::{Arc, RwLock},
-  time::SystemTime,
+  time::{Duration, SystemTime},
 };
 
 use anyhow::anyhow;
 use dgroup_member::types::Member;
-use dshared::into_machines;
+use dshared::{MAX_MESSAGE_SIZE, into_machines};
 use hickory_resolver::Resolver;
 pub use kv::Entry;
 use tokio::task::JoinSet;
+use tonic::transport::{Channel, Endpoint};
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::repl;
+use crate::{
+  constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION},
+  error::NodeError,
+  repl,
+  types::kv::dkv_service_client::DkvServiceClient,
+};
 
 #[derive(Clone)]
 pub(crate) struct Config {
@@ -28,6 +35,7 @@ pub(crate) struct Config {
   pub(crate) port: u32,
   pub(crate) r: usize,
   pub(crate) w: usize,
+  pub(crate) channels: Arc<HashMap<SocketAddr, DkvServiceClient<Channel>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -37,6 +45,26 @@ pub(crate) enum Consistency {
 }
 
 pub(crate) type Ring = BTreeMap<u64, Member>;
+
+pub fn new_conn_map(ring: &Ring) -> anyhow::Result<HashMap<SocketAddr, DkvServiceClient<Channel>>> {
+  let mut map = HashMap::new();
+  for val in ring.values() {
+    let socket_addr = SocketAddr::new(val.ip, val.port);
+    let connection = Endpoint::from_shared(format!("http://{socket_addr}"))
+      .map_err(|e| NodeError::InvalidEndpoint(e))?
+      .http2_keep_alive_interval(ALIVE_INTERVAL)
+      .keep_alive_timeout(ALIVE_TIMEOUT)
+      .keep_alive_while_idle(true)
+      .timeout(QUERY_DURATION)
+      .connect_timeout(Duration::from_secs(2))
+      .connect_lazy();
+    let client = DkvServiceClient::new(connection)
+      .max_decoding_message_size(MAX_MESSAGE_SIZE)
+      .max_encoding_message_size(MAX_MESSAGE_SIZE);
+    map.insert(socket_addr, client);
+  }
+  Ok(map)
+}
 
 pub async fn new_ring(path: &PathBuf) -> anyhow::Result<(Ring, HashMap<u16, Member>)> {
   let resolver = Resolver::builder_tokio()?.build()?;

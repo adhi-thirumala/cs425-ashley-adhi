@@ -26,6 +26,8 @@ macro_rules! concurrent {
   ($db: expr, $sql: expr, $params: expr) => {
     loop {
       let mut conn = $db.connect()?;
+      conn.pragma_update("synchronous", "OFF").await?;
+      conn.pragma_update("temp_store", "MEMORY").await?;
       let tx = conn
         .transaction_with_behavior(TransactionBehavior::Concurrent)
         .await?;
@@ -82,10 +84,10 @@ impl Store {
   }
 
   pub async fn get(&self, key: &str, value: bool) -> Result<GetResponse> {
+    let conn = self.db.connect()?;
+    conn.pragma_update("synchronous", "OFF").await?;
     Ok(GetResponse {
-      entry: self
-        .db
-        .connect()?
+      entry: conn
         .query(if value { GET } else { GET_TIME }, [key])
         .await?
         .next()

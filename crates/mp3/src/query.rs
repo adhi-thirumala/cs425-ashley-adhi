@@ -61,29 +61,36 @@ pub async fn put(
 
 pub async fn connect(
   member: Member,
+  config: &Config,
 ) -> NodeResult<(DkvServiceClient<tonic::transport::Channel>, Member)> {
   tracing::debug!("trying to connect to {}:{}", member.ip, member.port);
   let socket_addr: SocketAddr = member.into();
-  let connection = match Endpoint::from_shared(format!("http://{socket_addr}"))
-    .map_err(|e| NodeError::InvalidEndpoint(e))?
-    .http2_keep_alive_interval(ALIVE_INTERVAL)
-    .keep_alive_timeout(ALIVE_TIMEOUT)
-    .keep_alive_while_idle(true)
-    .timeout(QUERY_DURATION)
-    .connect_timeout(Duration::from_secs(2))
-    .connect()
-    .await
-  {
-    Ok(conn) => DkvServiceClient::new(conn)
-      .max_decoding_message_size(MAX_MESSAGE_SIZE)
-      .max_encoding_message_size(MAX_MESSAGE_SIZE),
-    Err(e) => {
-      let mut source = e.source();
-      while let Some(src) = source {
-        tracing::error!("caused by {}", src);
-        source = src.source();
-      }
-      return Err(NodeError::Connect { member, source: e });
+  let connection = match config.channels.get(&socket_addr) {
+    Some(conn) => conn.clone(),
+    None => {
+      let connection = match Endpoint::from_shared(format!("http://{socket_addr}"))
+        .map_err(|e| NodeError::InvalidEndpoint(e))?
+        .http2_keep_alive_interval(ALIVE_INTERVAL)
+        .keep_alive_timeout(ALIVE_TIMEOUT)
+        .keep_alive_while_idle(true)
+        .timeout(QUERY_DURATION)
+        .connect_timeout(Duration::from_secs(2))
+        .connect()
+        .await
+      {
+        Ok(conn) => DkvServiceClient::new(conn)
+          .max_decoding_message_size(MAX_MESSAGE_SIZE)
+          .max_encoding_message_size(MAX_MESSAGE_SIZE),
+        Err(e) => {
+          let mut source = e.source();
+          while let Some(src) = source {
+            tracing::error!("caused by {}", src);
+            source = src.source();
+          }
+          return Err(NodeError::Connect { member, source: e });
+        }
+      };
+      connection
     }
   };
   tracing::debug!("made connection to {}:{}", member.ip, member.port);
@@ -95,8 +102,9 @@ pub(crate) async fn get_from_member(
   member: Member,
   k: String,
   value: bool,
+  config: &Config,
 ) -> NodeResult<(GetResponse, Member)> {
-  connect(member)
+  connect(member, config)
     .await?
     .0
     .get(tonic::Request::new(GetRequest { key: k, value }))
@@ -182,7 +190,8 @@ async fn request_get(
     .into_iter()
     .map(|member| {
       let k = k.clone();
-      async move { get_from_member(member, k, value).await }
+      let config = config.clone();
+      async move { get_from_member(member, k, value, &config).await }
     })
     .collect::<JoinSet<_>>();
 
@@ -306,8 +315,9 @@ async fn request_write(
     .map(|member| {
       let k = k.clone();
       let entry = entry.clone();
+      let config = config.clone();
       async move {
-        let mut conn = connect(member).await?;
+        let mut conn = connect(member, &config).await?;
         Ok((
           conn
             .0
