@@ -10,7 +10,10 @@ use crate::{
   },
 };
 use dgroup_member::MembershipListCommand;
-use tokio::sync::{mpsc::Sender, oneshot};
+use tokio::{
+  join,
+  sync::{mpsc::Sender, oneshot},
+};
 
 pub(crate) struct DkvServer {
   pub(crate) store: Store,
@@ -45,12 +48,20 @@ impl DkvService for DkvServer {
     let entry = request
       .entry
       .ok_or_else(|| tonic::Status::invalid_argument("failed to pass entry"))?;
-    self
-      .store
-      .put(&request.key, &entry)
-      .await
-      .map_err(|e| tonic::Status::internal(e.to_string()))?;
-    tracing::info!("responded put key {}", request.key);
+    let log = format!("responded put key {}", &request.key);
+    let handle = tokio::spawn({
+      let store = self.store.clone();
+      async move {
+        store
+          .put(&request.key, &entry)
+          .await
+          .map_err(|e| tonic::Status::internal(e.to_string()))
+      }
+    });
+    join!(handle)
+      .0
+      .map_err(|e| tonic::Status::internal(e.to_string()))??;
+    tracing::info!(log);
     Ok(PutResponse { ack: true }.into())
   }
 
