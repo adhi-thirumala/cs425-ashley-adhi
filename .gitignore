@@ -5,11 +5,13 @@
 
 crates/mp2/.cargo/config.toml
 
-**/llm_use
+**/llm_use/**
+!**/llm_use/**/
 !**/threads.csv
 
 **/*.md
 !**/HUMAN-THINKING.md
+
 *.log
 
 **/.DS_Store
