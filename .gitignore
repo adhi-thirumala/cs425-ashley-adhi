@@ -2,6 +2,14 @@
 /mp1/logs
 /mp1/.cargo/config.toml
 /mp1/tests/*.txt
+
+crates/mp2/.cargo/config.toml
+
+**/llm_use
+!**/threads.csv
+
+**/*.md
+!**/HUMAN-THINKING.md
 *.log
 
 **/.DS_Store
