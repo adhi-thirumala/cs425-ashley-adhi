@@ -24,6 +24,8 @@ tmux kill-session -t "$session" 2>/dev/null || true
 pkill -x dgrep 2>/dev/null || true
 pkill -x dkvs 2>/dev/null || true
 sleep 0.2
+# io_uring is disabled again on every VM boot, and dkvs's storage engine needs it
+echo npre442 | sudo -S -p '' sysctl -q kernel.io_uring_disabled=0
 
 rust_env=""
 if [[ -n "$rust_log" ]]; then

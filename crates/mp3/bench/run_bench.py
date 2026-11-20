@@ -176,8 +176,10 @@ def main():
                 if f"{c[0]}|{c[1]}|{k}|{rep}" not in done]
         if not todo:
             continue
-        restore_preload()
         for (exp, label, mode, r, w, workload, _), k, rep in todo:
+            # fresh stores + restarted servers before every run: a replica whose put path wedges
+            # (puts received, never answered) must not leak into the next measurement
+            restore_preload()
             run(exp, label, mode, r, w, workload, k, rep)
     log("all runs complete")
 
