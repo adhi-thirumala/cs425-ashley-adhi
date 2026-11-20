@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mp1", "crates/mp2", "crates/shared", "crates/mp3"]
+members = ["crates/mp1", "crates/mp2", "crates/shared", "crates/mp3", "crates/mp4"]
 
 [workspace.dependencies]
 dshared = { path = "crates/shared" }
