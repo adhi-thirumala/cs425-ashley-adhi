@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-RESULTS = HERE / "results.jsonl"
+RESULTS = HERE / "results_rocks.jsonl"
 DURATION = int(sys.argv[1]) if len(sys.argv) > 1 else 180
 REPS = 3
 CLIENTS = [1, 2, 4, 8, 10]
@@ -76,7 +76,7 @@ def restore_preload():
     # io_uring_disabled resets to 2 on every VM reboot and dkvs's Store hardcodes io_uring
     on_all(VMS, lambda vm: "echo npre442 | sudo -S -p '' sysctl -q kernel.io_uring_disabled=0; "
                            "pkill -x dkvs; while pgrep -x dkvs >/dev/null; do sleep 0.2; done; "
-                           f"rm -f ~/dkvs.db ~/dkvs.db-*; cp ~/preload/dkvs.db* ~/; : > ~/machine.{vm}.log")
+                           f"rm -rf ~/dkvs.db ~/dkvs.db-*; cp -r ~/preload-rocks/dkvs.db ~/dkvs.db; : > ~/machine.{vm}.log")
     scripts = HERE.parent.parent.parent / "scripts"
     # run_mp.sh calls plain `ssh`; shim it onto the same multiplexed connections so a burst of
     # fresh sessions through the EWS jump host does not get dropped

@@ -1,132 +1,142 @@
-use crate::error::{DKVSError, Result};
+use crate::error::Result;
 use crate::types::{Entry, kv::GetResponse};
 use bytes::Bytes;
-use tokio::task::yield_now;
-use turso::{Builder, Database, transaction::TransactionBehavior};
+use rocksdb::{DB, IteratorMode, Options, WriteBatch};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
-static SCHEMA: &str = "CREATE TABLE IF NOT EXISTS kv (
-    key TEXT PRIMARY KEY,
-    value BLOB NOT NULL,
-    time INT NOT NULL,
-    last_ip TEXT NOT NULL,
-    last_port INT NOT NULL
-);";
+/// Number of striped locks used to serialize conditional puts on a per-key basis
+/// (contention is reduced 256x versus a single global lock, while keeping the
+/// read-compare-write inside `put` atomic per key).
+const STRIPES: usize = 256;
 
-static PUT: &str = "INSERT INTO kv (key, value, time, last_ip, last_port) VALUES (?1, ?2, ?3, ?4, ?5) 
-    ON CONFLICT (key) DO UPDATE
-    SET value = excluded.value, time = excluded.time, last_ip = excluded.last_ip, last_port = excluded.last_port
-    WHERE (excluded.time, excluded.last_ip, excluded.last_port) > (kv.time, kv.last_ip, kv.last_port);";
+// Value encoding (one RocksDB value per key). Every key's value is a single
+// flat byte buffer laid out as:
+//
+//   bytes[0..8)      timestamp  u64 big-endian
+//   bytes[8..12)     addr_len   u32 big-endian  (byte length of addr)
+//   bytes[12..12+L)  addr       UTF-8 bytes
+//   bytes[12+L..16+L) port      u32 big-endian
+//   bytes[16+L..)    value      raw bytes (may be empty)
+//
+// This stores all four fields (timestamp, addr, port, value) for one key with
+// no per-field allocation on decode of the tag (timestamp/addr/port are read
+// straight out of the buffer). An empty value is stored as an empty tail, so it
+// round-trips as `Some` with empty bytes.
+fn encode(entry: &Entry) -> Vec<u8> {
+  let addr = entry.addr.as_bytes();
+  let mut buf = Vec::with_capacity(8 + 4 + addr.len() + 4 + entry.value.len());
+  buf.extend_from_slice(&entry.timestamp.to_be_bytes());
+  buf.extend_from_slice(&(addr.len() as u32).to_be_bytes());
+  buf.extend_from_slice(addr);
+  buf.extend_from_slice(&entry.port.to_be_bytes());
+  buf.extend_from_slice(&entry.value[..]);
+  buf
+}
 
-static GET: &str = "SELECT time, last_ip, last_port, value FROM kv WHERE key = ?1;";
-static GET_ALL_KEYS: &str = "SELECT key FROM kv";
-static GET_TIME: &str = "SELECT time, last_ip, last_port FROM kv WHERE key = ?1;";
-static CLEAR: &str = "DELETE FROM kv";
+/// Decode just the (timestamp, addr, port) tag, borrowing addr out of `bytes`
+/// so the conditional comparison needs no allocation.
+fn decode_tag(bytes: &[u8]) -> (u64, &str, u32) {
+  let timestamp = u64::from_be_bytes(bytes[0..8].try_into().unwrap());
+  let addr_len = u32::from_be_bytes(bytes[8..12].try_into().unwrap()) as usize;
+  let addr = std::str::from_utf8(&bytes[12..12 + addr_len]).expect("stored addr is not UTF-8");
+  let port_off = 12 + addr_len;
+  let port = u32::from_be_bytes(bytes[port_off..port_off + 4].try_into().unwrap());
+  (timestamp, addr, port)
+}
 
-macro_rules! concurrent {
-  ($db: expr, $sql: expr, $params: expr) => {
-    loop {
-      let mut conn = $db.connect()?;
-      conn.pragma_update("synchronous", "OFF").await?;
-      conn.pragma_update("temp_store", "MEMORY").await?;
-      let tx = conn
-        .transaction_with_behavior(TransactionBehavior::Concurrent)
-        .await?;
-      let res = match tx.execute($sql, $params).await {
-        Ok(_) => tx.commit().await,
-        Err(e) => Err(e),
-      };
-      match res {
-        Ok(()) => return Ok(()),
-        Err(e) if is_retryable(&e) => yield_now().await,
-        Err(e) => return Err(e.into()),
-      }
-    }
-  };
+/// Decode the full value into owned pieces.
+fn decode(bytes: &[u8]) -> (u64, String, u32, Vec<u8>) {
+  let timestamp = u64::from_be_bytes(bytes[0..8].try_into().unwrap());
+  let addr_len = u32::from_be_bytes(bytes[8..12].try_into().unwrap()) as usize;
+  let addr = String::from_utf8_lossy(&bytes[12..12 + addr_len]).into_owned();
+  let port_off = 12 + addr_len;
+  let port = u32::from_be_bytes(bytes[port_off..port_off + 4].try_into().unwrap());
+  let value = bytes[port_off + 4..].to_vec();
+  (timestamp, addr, port, value)
 }
 
 #[derive(Clone)]
 pub struct Store {
-  db: Database,
+  db: Arc<DB>,
+  stripes: Arc<[Mutex<()>; STRIPES]>,
 }
 
 impl Store {
   pub async fn new(file_name: &str) -> Self {
-    let db = Builder::new_local(file_name)
-      .with_io("io_uring") //twk
-      .build()
-      .await
-      .expect("failed to make database");
-    let conn = db.connect().expect("failed to connect to database");
-    conn
-      .pragma_update("journal_mode", "'mvcc'")
-      .await
-      .expect("failed to set mvcc");
-    conn
-      .execute(SCHEMA, ())
-      .await
-      .expect("failed to initialize schema");
-    Self { db }
+    let mut opts = Options::default();
+    opts.create_if_missing(true);
+    // WAL is on by default (disable_wal = false); default write options leave
+    // sync = false, so acknowledged writes land in the OS page cache, no fsync.
+    let db = DB::open(&opts, file_name).expect("failed to open RocksDB");
+    Store {
+      db: Arc::new(db),
+      stripes: Arc::new(std::array::from_fn(|_| Mutex::new(()))),
+    }
   }
 
-  /// only put if timestamp is bigger? - requires mut bc of transaction concurrent
+  fn stripe(&self, key: &str) -> &Mutex<()> {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut h);
+    &self.stripes[(h.finish() as usize) % STRIPES]
+  }
+
+  /// Conditional upsert: write only if the key is absent or the new
+  /// (timestamp, addr, port) tuple is strictly greater than the stored one
+  /// (addr compared lexicographically as a string) — the same semantics as the
+  /// old SQL `WHERE (excluded.time, excluded.last_ip, excluded.last_port) >
+  /// (kv.time, kv.last_ip, kv.last_port)`.
   pub async fn put(&self, key: &str, entry: &Entry) -> Result<()> {
-    concurrent!(
-      self.db,
-      PUT,
-      (
-        key,
-        &entry.value[..],
-        entry.timestamp,
-        &entry.addr[..],
-        entry.port
-      )
-    );
+    // RocksDB calls are synchronous and microsecond-scale; the stripe lock is
+    // never held across an `.await` (there is none here).
+    let _guard = self.stripe(key).lock().expect("stripe mutex poisoned");
+    let new_tag = (entry.timestamp, entry.addr.as_str(), entry.port);
+    match self.db.get(key)? {
+      Some(existing) => {
+        let (t, a, p) = decode_tag(&existing);
+        if new_tag > (t, a, p) {
+          self.db.put(key, encode(entry))?;
+        }
+      }
+      None => {
+        self.db.put(key, encode(entry))?;
+      }
+    }
+    Ok(())
   }
 
   pub async fn get(&self, key: &str, value: bool) -> Result<GetResponse> {
-    let conn = self.db.connect()?;
-    conn.pragma_update("synchronous", "OFF").await?;
-    Ok(GetResponse {
-      entry: conn
-        .query(if value { GET } else { GET_TIME }, [key])
-        .await?
-        .next()
-        .await?
-        .map(|row| {
-          let timestamp = row.get(0)?;
-          let addr = row.get(1)?;
-          let port = row.get(2)?;
-          let value = if value {
-            Bytes::from(row.get::<Vec<_>>(3)?)
-          } else {
-            Bytes::new()
-          };
-          Ok::<_, DKVSError>(Entry {
-            value,
-            timestamp,
-            addr,
-            port,
-          })
+    let entry = match self.db.get(key)? {
+      Some(bytes) => {
+        let (timestamp, addr, port, val) = decode(&bytes);
+        Some(Entry {
+          value: if value { Bytes::from(val) } else { Bytes::new() },
+          timestamp,
+          addr,
+          port,
         })
-        .transpose()?,
-    })
+      }
+      None => None,
+    };
+    Ok(GetResponse { entry })
   }
 
   pub async fn get_all(&self) -> Result<Vec<String>> {
-    let mut rows = self.db.connect()?.query(GET_ALL_KEYS, ()).await?;
-    let mut keys = vec![];
-    while let Some(row) = rows.next().await? {
-      keys.push(row.get(0)?)
+    let mut keys = Vec::new();
+    for item in self.db.iterator(IteratorMode::Start) {
+      let (k, _) = item?;
+      keys.push(String::from_utf8_lossy(&k).into_owned());
     }
     Ok(keys)
   }
 
   pub async fn clear(&self) -> Result<()> {
-    concurrent!(self.db, CLEAR, ());
+    let mut batch = WriteBatch::default();
+    for item in self.db.iterator(IteratorMode::Start) {
+      let (k, _) = item?;
+      batch.delete(k);
+    }
+    self.db.write(batch)?;
+    Ok(())
   }
-}
-
-fn is_retryable(e: &turso::Error) -> bool {
-  matches!(e, turso::Error::Busy(_) | turso::Error::BusySnapshot(_))
-    || matches!(e, turso::Error::Error(msg) if msg == "Write-write conflict")
 }
