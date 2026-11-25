@@ -2,6 +2,11 @@ pub(crate) mod kv {
   tonic::include_proto!("kv.v1");
 }
 
+use anyhow::anyhow;
+use dgroup_member::types::Member;
+use dshared::{MAX_MESSAGE_SIZE, into_machines};
+use hickory_resolver::Resolver;
+pub use kv::Entry;
 use std::{
   collections::{BTreeMap, HashMap},
   hash::{Hash, Hasher},
@@ -10,12 +15,6 @@ use std::{
   sync::{Arc, RwLock},
   time::{Duration, SystemTime},
 };
-
-use anyhow::anyhow;
-use dgroup_member::types::Member;
-use dshared::{MAX_MESSAGE_SIZE, into_machines};
-use hickory_resolver::Resolver;
-pub use kv::Entry;
 use tokio::task::JoinSet;
 use tonic::transport::{Channel, Endpoint};
 use xxhash_rust::xxh3::Xxh3;

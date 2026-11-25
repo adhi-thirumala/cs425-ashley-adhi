@@ -28,8 +28,8 @@ tonic = "0.14.6"
 tonic-prost = "0.14.6"
 tower = "0.5.3"
 tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["chrono"] }
+tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter"] }
 tonic-prost-build = "0.14.6"
-turso = "0.8.3"
+rocksdb = { version = "0.25", default-features = false, features = ["bindgen-runtime"] }
 tracing-appender = "0.2.5"
 
