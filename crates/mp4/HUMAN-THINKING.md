@@ -92,6 +92,10 @@ i don't immediately know why they say this: "You can also use `op_args` to pass 
 ### Autoscaling
 > dynamic adjustment of task count in each stage based on processing load.
 
+`INPUT_RATE`: "controls only the first stage's input rate"
+`LW`: lower bound rate for any stage?
+`HW`: higher bound rate for any stage?
+
 scale down without breaking things seems so crazy - i think the tech is to remove it from the graph so uture things never get it - and then wait for it to have 0 incoming network requests - but what if the network is slow?? (not going to happen irl but still) - actually jsut time ppl out anywyas so this is fine - and dont accept incoming connections. connection draining!!!!
 
 i am tempted to do this
@@ -232,7 +236,7 @@ now for the rainstorm repl (make sure to find a way to compose this nicely) - ar
 12. within each task on a cell
 
     the cell spawns a tokio task who owns this - it races receive on a oneshot sender vs some unix stream and rwites to an output unix stream - both of which are typed
-    
+
     TODO: SOLVE DEADLOCK MAYBE then - since we have the unix stream primitive - we can determine task death trivially when write returns 0 (deal with input case somewhere else, need to make sure this doesnt deadlock - no readers from a pipe means that writer waits forever) - and then when task dead -  - ask for eye to respawn
     each cell should maintain a map of VM number to channel such that the return value of the hash function can just be a vm number
 
