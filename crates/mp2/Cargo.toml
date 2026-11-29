@@ -23,7 +23,6 @@ prost-types.workspace = true
 dshared.workspace = true
 rand.workspace = true
 local-ip-address.workspace = true
-reedline-repl-rs = { version = "1.3.0", features = ["async"] }
 toml.workspace = true
 
 [build-dependencies]

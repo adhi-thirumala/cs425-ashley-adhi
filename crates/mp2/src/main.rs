@@ -1,5 +1,3 @@
-mod command;
-
 use append_only_vec::AppendOnlyVec;
 use atomic_float::AtomicF32;
 use clap::Parser;
@@ -51,29 +49,13 @@ async fn main() -> anyhow::Result<()> {
     drop_rate.clone(),
   );
   let introducer: Machine = toml::from_str(&tokio::fs::read_to_string(args.config).await?)?;
-  let repl_tx = tx.clone();
-  let repl_port = args.port.clone();
-  let repl_suspicion_enabled = suspicion_enabled.clone();
-  let repl_drop_rate = drop_rate.clone();
-  let repl_sus_list = sus_list.clone();
-
-  std::thread::spawn(move || {
-    let rt = tokio::runtime::Builder::new_current_thread() //repl blocks us while waiting
-      .enable_all()
-      .build()
-      .unwrap();
-    rt.block_on(async {
-      command::repl(
-        repl_tx,
-        Member::me(repl_port),
-        repl_suspicion_enabled,
-        repl_drop_rate,
-        repl_sus_list,
-      )
-      .await
-      .expect("repl crashed")
-    });
-  });
+  let repl_context = dgroup_member::command::Context {
+    tx: tx.clone(),
+    me: Member::me(args.port),
+    suspicion_enabled: suspicion_enabled.clone(),
+    drop_rate: drop_rate.clone(),
+    sus_members: sus_list.clone(),
+  };
 
   select! {
     // starting grpc server
@@ -95,11 +77,9 @@ async fn main() -> anyhow::Result<()> {
           tracing::info!("process exited because membership list thread ended")
 
     }
-    /*
-    _ = command::repl(tx.clone(), Member::me(args.port), suspicion_enabled, drop_rate, sus_list) => {
-          tracing::info!("process exited because repl thread ended")
+    _ = dshared::repl::repl("dgroup> ", repl_context) => {
+          tracing::info!("process exited because repl ended")
     }
-    */
   };
 
   Ok(())

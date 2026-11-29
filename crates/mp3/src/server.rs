@@ -15,11 +15,11 @@ use tokio::{
   sync::{mpsc::Sender, oneshot},
 };
 
-pub(crate) struct DkvServer {
-  pub(crate) store: Store,
-  pub(crate) config: Config,
-  pub(crate) ring: Ring,
-  pub(crate) membership_list: Sender<MembershipListCommand>,
+pub struct DkvServer {
+  pub store: Store,
+  pub config: Config,
+  pub ring: Ring,
+  pub membership_list: Sender<MembershipListCommand>,
 }
 
 #[tonic::async_trait]

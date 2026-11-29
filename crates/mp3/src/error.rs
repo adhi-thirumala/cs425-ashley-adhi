@@ -10,7 +10,7 @@ pub enum Op {
 }
 
 #[derive(Error, Debug)]
-pub(crate) enum DKVSError {
+pub enum DKVSError {
   #[error("{op:?}: only {alive}/{needed} replicas alive")]
   NotEnoughReplicas { op: Op, alive: usize, needed: usize },
 
@@ -45,7 +45,7 @@ pub(crate) enum DKVSError {
 }
 
 #[derive(Error, Debug)]
-pub(crate) enum NodeError {
+pub enum NodeError {
   #[error("connect to {member}: {source}")]
   Connect {
     member: Member,
@@ -68,7 +68,7 @@ pub(crate) enum NodeError {
 }
 
 impl NodeError {
-  pub(crate) fn is_timeout(&self) -> bool {
+  pub fn is_timeout(&self) -> bool {
     match self {
       NodeError::Rpc { source, .. } => matches!(
         source.code(),
@@ -89,5 +89,5 @@ impl NodeError {
   }
 }
 
-pub(crate) type Result<T> = std::result::Result<T, DKVSError>;
-pub(crate) type NodeResult<T> = std::result::Result<T, NodeError>;
+pub type Result<T, E = DKVSError> = std::result::Result<T, E>;
+pub type NodeResult<T, E = NodeError> = std::result::Result<T, E>;

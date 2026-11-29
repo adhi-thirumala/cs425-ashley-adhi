@@ -224,6 +224,7 @@ struct Stage {
     - clear_up() -> for terminal_run process //bc storms do that
     - process(id, tuple) -> ack one its processed? need to think more abt what actually determines success here
 - each Drop
+    - CHANGE: GRPC OVER UNIX DOMAIN SOCKET
     - the cell spawns a tokio task who owns this - it races receive on a oneshot sender vs some unix stream and rwites to an output unix stream - both of which are typed
     - TODO: SOLVE DEADLOCK MAYBE then - since we have the unix stream primitive - we can determine task death trivially when write returns 0 (deal with input case somewhere else, need to make sure this doesnt deadlock - no readers from a pipe means that writer waits forever) - and then when task dead -  - ask for eye to respawn
     - each cell should maintain a map of VM number to channel such that the return value of the hash function can just be a vm number

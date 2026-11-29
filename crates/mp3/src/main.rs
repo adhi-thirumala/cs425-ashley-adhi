@@ -1,21 +1,18 @@
-mod constants;
-mod db;
-mod error;
-mod query;
-mod repl;
-mod server;
-mod types;
-
 use append_only_vec::AppendOnlyVec;
 use atomic_float::AtomicF32;
 use clap::Parser;
-use db::Store;
+use dgroup_member::types::Member;
 use dgroup_member::{
   MembershipList, MembershipServer, MembershipServiceServer, SusList, constants::BUF_SIZE, gossip,
 };
 use dshared::{Machine, init_logging};
 use local_ip_address::local_ip;
-use server::DkvServer;
+use dkvs::{
+  db::Store,
+  repl::Dkvs,
+  server::DkvServer,
+  types::{Config, Consistency, kv::dkv_service_server::DkvServiceServer, new_conn_map, new_ring},
+};
 use std::{
   net::{Ipv4Addr, SocketAddrV4},
   path::PathBuf,
@@ -24,11 +21,6 @@ use std::{
 };
 use tokio::{select, sync::mpsc};
 use tonic::transport::Server;
-
-use crate::{
-  repl::repl,
-  types::{Config, kv::dkv_service_server::DkvServiceServer, new_conn_map, new_ring},
-};
 
 macro_rules! handle_result {
   ($res: expr) => {
@@ -71,7 +63,7 @@ async fn main() -> anyhow::Result<()> {
   init_logging(args.machine_num);
   let store = Store::new("dkvs.db").await;
   let (ring, number_map) = new_ring(&args.machines).await?;
-  let consistency = Arc::new(RwLock::new(types::Consistency::Strong));
+  let consistency = Arc::new(RwLock::new(Consistency::Strong));
   let channels = Arc::new(new_conn_map(&ring)?);
   let config = Config {
     consistency: consistency.clone(),
@@ -92,13 +84,23 @@ async fn main() -> anyhow::Result<()> {
     list: AppendOnlyVec::new(),
   });
 
-  let repl = repl(
-    config.clone(),
-    ring.clone(),
-    tx.clone(),
-    store.clone(),
-    number_map,
-    args.machine_num.into(),
+  let repl = dshared::repl::repl(
+    "dkvs> ",
+    Dkvs {
+      config: config.clone(),
+      ring: ring.clone(),
+      membership_sender: tx.clone(),
+      store: store.clone(),
+      number_map,
+      machine_num: args.machine_num.into(),
+      dgroup: dgroup_member::command::Context {
+        tx: tx.clone(),
+        me: Member::me(args.port),
+        suspicion_enabled: suspicion_enabled.clone(),
+        drop_rate: drop_rate.clone(),
+        sus_members: sus_list.clone(),
+      },
+    },
   );
   let server = Server::builder()
     .http2_keepalive_interval(Some(Duration::from_secs(10)))
@@ -119,13 +121,13 @@ async fn main() -> anyhow::Result<()> {
       args.port,
     )));
 
-  let gossiper = gossip(tx.clone(), introducer, Arc::new(false.into()));
+  let gossiper = gossip(tx.clone(), introducer, suspicion_enabled.clone());
 
   select! {
       result = tokio::spawn(server) => { handle_result!(result) }
       result = tokio::spawn(gossiper) => { handle_result!(result) }
       result = tokio::spawn(async move {
-          let mut membership_list = MembershipList::new(args.port, Arc::new(false.into()), sus_list);
+          let mut membership_list = MembershipList::new(args.port, suspicion_enabled, sus_list);
           membership_list.start(rx, tx.clone()).await
       }) => { handle_result!(result) }
       result = tokio::spawn(repl) => { handle_result!(result) }

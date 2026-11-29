@@ -5,6 +5,9 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
+clap = { workspace = true }
+rustyline-async = { workspace = true }
+shlex = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }

@@ -2,17 +2,16 @@ use bytes::Bytes;
 use hickory_resolver::Resolver;
 use tokio::{sync::mpsc, task::JoinSet};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Subcommand, ValueEnum};
 use dgroup_member::{MembershipListCommand, types::Member};
-use rustyline_async::{Readline, ReadlineEvent};
 use std::{
   collections::HashMap,
   hash::{Hash, Hasher},
-  io::Write,
   time::SystemTime,
 };
 use tokio::{fs, sync::oneshot};
 use xxhash_rust::xxh3::Xxh3;
+use dshared::repl::Handler;
 
 use crate::{
   db::Store,
@@ -24,16 +23,11 @@ use crate::{
   },
 };
 
-#[derive(Debug, Parser)]
-#[command(multicall = true)]
-struct Cli {
-  #[command(subcommand)]
-  command: Commands,
-}
-
 #[derive(Debug, Subcommand)]
 #[command(rename_all = "snake_case")]
-enum Commands {
+pub enum Commands {
+  #[command(flatten)]
+  Dgroup(dgroup_member::command::Commands),
   Put {
     key: String,
     filename: String,
@@ -62,11 +56,10 @@ enum Commands {
     #[arg(value_enum)]
     mode: Consistency,
   },
-  Exit,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
-pub(crate) enum Consistency {
+pub enum Consistency {
   Strong,
   #[value(name = "eventual-noRR")]
   EventualNoRr,
@@ -354,70 +347,53 @@ async fn handle_multiput(
   ))
 }
 
-// --help is automatically generated -- but it seems i did it wrong
-pub(crate) async fn repl(
-  config: Config,
-  ring: Ring,
-  membership_sender: mpsc::Sender<MembershipListCommand>,
-  store: Store,
-  number_map: HashMap<u16, Member>,
-  machine_num: u16,
-) -> anyhow::Result<()> {
-  let (mut rl, mut stdout) = Readline::new("> dvks ".into())?;
+pub struct Dkvs {
+  pub config: Config,
+  pub ring: Ring,
+  pub membership_sender: mpsc::Sender<MembershipListCommand>,
+  pub store: Store,
+  pub number_map: HashMap<u16, Member>,
+  pub machine_num: u16,
+  pub dgroup: dgroup_member::command::Context,
+}
 
-  loop {
-    match rl.readline().await {
-      Ok(ReadlineEvent::Line(line)) => {
-        let line = line.trim();
-        if line.is_empty() {
-          continue;
-        }
-        rl.add_history_entry(line.into());
-        let line = line.split_whitespace();
-        let res = match Cli::try_parse_from(line) {
-          Ok(cli) => match cli.command {
-            Commands::Put { key, filename } => {
-              handle_put(&key, &filename, &config, &ring, &membership_sender).await
-            }
-            Commands::Get { key, filename } => {
-              handle_get(&key, &filename, &config, &ring, &membership_sender).await
-            }
-            Commands::Ls { key } => handle_ls(&key, &config, &ring).await,
-            Commands::Liststore => {
-              handle_liststore(&store, &config, &number_map, machine_num).await
-            }
-            Commands::Getfromreplica {
-              vm,
-              port,
-              key,
-              filename,
-            } => handle_getfromreplica(vm, key, filename, port, &config).await,
-            Commands::ListMemIds => handle_listmemids(&membership_sender, &ring).await,
-            Commands::Multiput { key, vms } => {
-              handle_multiput(vms, key, &number_map, &config).await
-            }
-            Commands::ConsistencyMode { mode } => {
-              handle_consistency_mode(&membership_sender, mode, &config).await
-            }
-            Commands::Exit => break,
-          },
-          Err(e) => Ok(format!("Command not recognized: {e}")),
-        };
+impl Handler for Dkvs {
+  type Cmd = Commands;
 
-        let _ = match res {
-          Ok(val) => writeln!(stdout, "{val}"),
-          Err(e) => writeln!(stdout, "{e}"),
-        };
+  async fn handle(&self, cmd: Commands) -> anyhow::Result<String> {
+    let Self {
+      config,
+      ring,
+      membership_sender,
+      store,
+      number_map,
+      machine_num,
+      dgroup,
+    } = self;
+    let res = match cmd {
+      Commands::Dgroup(cmd) => return dgroup.handle(cmd).await,
+      Commands::Put { key, filename } => {
+        handle_put(&key, &filename, config, ring, membership_sender).await
       }
-      Ok(ReadlineEvent::Eof) | Ok(ReadlineEvent::Interrupted) => break,
-      Err(e) => {
-        let _ = writeln!(stdout, "Error reading command line: {e}");
+      Commands::Get { key, filename } => {
+        handle_get(&key, &filename, config, ring, membership_sender).await
+      }
+      Commands::Ls { key } => handle_ls(&key, config, ring).await,
+      Commands::Liststore => handle_liststore(store, config, number_map, *machine_num).await,
+      Commands::Getfromreplica {
+        vm,
+        port,
+        key,
+        filename,
+      } => handle_getfromreplica(vm, key, filename, port, config).await,
+      Commands::ListMemIds => handle_listmemids(membership_sender, ring).await,
+      Commands::Multiput { key, vms } => handle_multiput(vms, key, number_map, config).await,
+      Commands::ConsistencyMode { mode } => {
+        handle_consistency_mode(membership_sender, mode, config).await
       }
     };
+    Ok(res?)
   }
-
-  rl.flush()?;
-  Ok(())
 }
 
 impl Into<crate::types::kv::Mode> for Consistency {

@@ -1,4 +1,4 @@
-pub(crate) mod kv {
+pub mod kv {
   tonic::include_proto!("kv.v1");
 }
 
@@ -27,23 +27,23 @@ use crate::{
 };
 
 #[derive(Clone)]
-pub(crate) struct Config {
-  pub(crate) consistency: Arc<RwLock<Consistency>>,
-  pub(crate) replication: usize,
-  pub(crate) ip: String,
-  pub(crate) port: u32,
-  pub(crate) r: usize,
-  pub(crate) w: usize,
-  pub(crate) channels: Arc<HashMap<SocketAddr, DkvServiceClient<Channel>>>,
+pub struct Config {
+  pub consistency: Arc<RwLock<Consistency>>,
+  pub replication: usize,
+  pub ip: String,
+  pub port: u32,
+  pub r: usize,
+  pub w: usize,
+  pub channels: Arc<HashMap<SocketAddr, DkvServiceClient<Channel>>>,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Consistency {
+pub enum Consistency {
   Strong,
   Eventual { read_repair: bool },
 }
 
-pub(crate) type Ring = BTreeMap<u64, Member>;
+pub type Ring = BTreeMap<u64, Member>;
 
 pub fn new_conn_map(ring: &Ring) -> anyhow::Result<HashMap<SocketAddr, DkvServiceClient<Channel>>> {
   let mut map = HashMap::new();

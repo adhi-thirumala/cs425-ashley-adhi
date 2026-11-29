@@ -1,3 +1,4 @@
+pub mod command;
 pub mod constants;
 mod gossip;
 mod membership;

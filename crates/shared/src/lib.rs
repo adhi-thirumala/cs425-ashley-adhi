@@ -1,3 +1,5 @@
+pub mod repl;
+
 use anyhow::Result;
 use serde::Deserialize;
 use std::path::Path;

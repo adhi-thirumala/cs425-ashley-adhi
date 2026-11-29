@@ -5,6 +5,7 @@ members = ["crates/mp1", "crates/mp2", "crates/shared", "crates/mp3", "crates/mp
 [workspace.dependencies]
 dshared = { path = "crates/shared" }
 dgroup-member = { path = "crates/mp2" }
+dkvs = { path = "crates/mp3" }
 anyhow = "1.0.104"
 append-only-vec = "0.1.8"
 arc-swap = "1.9.2"
