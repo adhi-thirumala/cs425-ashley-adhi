@@ -2,6 +2,8 @@
 
 > (d)RainStorm is a stream-processing framework where users specify a sequence of transformations on input data to produce one or more streams of output data [. . . that] can run on an arbitrary number of machines
 
+https://piazza.com/class/mswcsieiaip5ju/post/492
+
 ## random musings
 - tokio io uring for file would be hype since we're effectively always reading  - but also rocksdb isnt io uring so who gaf
 
@@ -46,7 +48,8 @@ RainStorm <Nstages> <Mtasks_per_stage> \
 - `input_src_file`: location/name of input file stored locally in the VM running the Source task
 - `DKVS_dest_file`: "must be used as a prefix for the keys to the output steam getting stored in the DKVS, and is also the name of the - output file that should be reconstituted using these DKVS entries"
 - `exactly_once`: below
-- `autoscale_enabled`, `INPUT_RATE`, `LW`, `HW`: below
+- `autoscale_enabled`, `LW`, `HW`: below
+`INPUT_RATE`: may or may not be specified in exactly-once runs
 
 ### Supported operations
 - Transform: user-defined function on each tuple and send to the next stage
@@ -63,6 +66,8 @@ RainStorm <Nstages> <Mtasks_per_stage> \
 - Note that we will fail only tasks that implement filter or transform operators and not fail stateful ones that implement aggregation.
 - only one of exactly-once or autoscaling is enabled at a time, never both
 - no failures will be triggered when autoscale is enabled
+- "You can make assumptions about where you will invoke the rainstorm executable (e.g., from the leader machine)"
+    - "Yes, you can assume that the leader is fixed."
 
 ## Their expectations
 - each stage must have multiple tasks
@@ -72,6 +77,8 @@ RainStorm <Nstages> <Mtasks_per_stage> \
         - on failure, leader must restart and add to appropriate stage
         - must not result in incorrect outputs
 - do not require autoscaling a stateful stage
+- "Configure MP3 to store 3 copies of each key (i.e., N=3) with R=2 and W=2."
+- "We will run one at a time, but RainStorm instances should not conflict with each other."
 
 ## Modes
 ### Exactly-once semantics
@@ -113,6 +120,7 @@ i am tempted to do this
 
 ### Eye
 autoscaling and task membership
+
 ### ~~resource manager~~ Cell
 exactly one per node
 
@@ -130,115 +138,110 @@ what is there to elaborate on
 exactly one per job, located on the VM with the input file
 
 ## Drainstorm start-up
-1. take in file - turn into linenumber, line tuple
+Suppose that at this point all relevant VMs are up and each have a Cell runnning.  One VM has the Eye running.  The VM, WLOG VM#1, with the `input_src_file` runs the Rainstorm command above (ASSUMPTION: Rainstorm is always run from the VM containing the `input_src_file`).
+
+Suppose the Eye is specified and known on start-up via cli args, `Option`
+
+Suppose DKVS is running with N=3 and R=W=2 under eventual consistency
+
+### Repl
+```rust
+enum RainstormArgs {
+    RainStorm {
+        stages: u64,
+        tasks_per_stage: u64,
+        stages: Vec<Stage>, //imagine we could force this size to be stages with dependent types, ArrayVec maybe? that would be a funny dep to add
+        input_src: PathBuf,
+        dkvs_dest_file: String // will come back to this,
+        exactly_once: bool,
+        autoscale_enabled: bool //we could make an enum that prevents the illegal combo of both of these being true
+        input_rate: u64, //what even is this
+        lw: u64, // only relevant if autoscale?
+        hw: u64, // only relevant if autoscale? - more enums
+    },
+    ListTasks, //storable in dkvs or just in memory of the coordinator - second seems simpler
+    KillTask {
+        vm_id: u64,
+        pid: u64,
+    }, //trivially implementable via grpc
+    DumpLog {
+        vm_id: u64,
+        pid: u64,
+        filename: PathBuf,
+    }, //what is the point of this we have mp1 bro
+    FinalStageOutput {
+        filename: PathBuf,
+    }, //trivial via grpc
+    TerminateRun, //trivial via grpc
+}
+
+struct Stage {
+    exe: PathBuf,
+    args: Vec<String> //might be a more idiomatic way to do this - also like we dont want to fuck with clap - not sure where it would ever determine where this ends, so maybe just make this a String during clap parse and shlex it later? - so explicitly quote it
+}
+```
+
+### Work for VM1:
+1. Tell Eye about job (tell what specifically?)
+2. Spawn Front that turns lines into (linenumber, line)
     ```rust
     struct Input {
         line_number: u64,
         line: String, //?? not sure abt this one - maybe Vec<u8>/Bytes::bytes
     }
     ```
-2. there is control node - and worker nodes - every node is a control node  - identified by IP.
-    u can spawn jobs on arbitrary nodes - u need to tell it where to listen from input - and then where to write output? or do we just start - and then like let nodes determine where to send to the next job. weird tech seems to encode metadata about the job (where to send what) into dkvs such that nodes can just read from that
-    perhaps like every time we spawn a job - we assign it some ID
+3. Output tuples at `INPUT_RATE` if present, or as fast as possible, to tasks in next stage
+    1. how does it know who's next
 
-    ```proto
-    proto
-    ```
+### Work for Eye:
+"so the controller is still in the same process" - Eye exists within a cell?
+
+- Keep track of entire Rainstorm enum
+- determine which drops are on which VM, drop ID mapping to stage
+    - construct graph of stage ordering and drop mapping
+- and for each stage, pick $tasks\_per\_stage$ different VMs and send the following payload
+    - exe
+    - argv
+    - graph topology of drops and bands
+        - if the eye sends topology updates, can we get away with not sending autoscale:true|false?
+    - exactly_once:true|false
+    - the drop's id
+    - VM ack's with Drop PID for killing
+- expose
+    - start job (with cli opts for RainStorm)
+    - things to support other cli commands
+    - where_next (key, source stage) - hashes key - divides by number of neighbors in graph
+
+### Work for other VMs: 
+-  Either Cells receive tuples and forward them to Drops or Drops recieve them directly and there is some communication for each Drop to know where to forward their tuples to
+    - weird tech seems to encode metadata about the job (where to send what) into dkvs such that nodes can just read from that
+- each Cell exposes
+    - start_job(the above things) -> pid or not
+    - start_source_job(the above things) -> pid or not //but this one can't get killed
+    - stop_job(id)
+    - graceful stop(id) -> for autoscale purposes
+    - ls_tasks()
+    - clear_up() -> for terminal_run process //bc storms do that
+    - process(id, tuple) -> ack one its processed? need to think more abt what actually determines success here
+- each Drop
+    - the cell spawns a tokio task who owns this - it races receive on a oneshot sender vs some unix stream and rwites to an output unix stream - both of which are typed
+    - TODO: SOLVE DEADLOCK MAYBE then - since we have the unix stream primitive - we can determine task death trivially when write returns 0 (deal with input case somewhere else, need to make sure this doesnt deadlock - no readers from a pipe means that writer waits forever) - and then when task dead -  - ask for eye to respawn
+    - each cell should maintain a map of VM number to channel such that the return value of the hash function can just be a vm number
+
+### Unknown:
+- DKVS
+
+### Unorganized comments
 3. so first - start all the nodes - we should do the thing where we make dkvs into a module i think - or we could just deploy dkvs on its own - and deploy the cells as their own thing - then the cells just have a set of active connections to dkvs - in this case - coordinator logic would be nice? but we dont have this so wtv - could slopfork to have but this would be annoying
-4. then on each node - they should just like naturally all start - we have a repl that has all the old commands for mp3 - and then we can just like add more? so the tech might actually be to make mp4 the module here and then import it into mp3 lmfao - or figure out a way to also modularize the CLI - or we make the entire repl into one crate? - intuitively one big process seems the easiest to deal with - esp if some of the refactors end up being llm.
-5. ok - so now that we have the repl - there is still a controller node - we could just make like --controller on startup be the file - but make it an `Option` - and if `None` - that means its you. - so the controller is still in the same process - we can just add another grpc service (good framework!). 
-6. now we have the repl. the repl has all dkvs commands (which should theoretically just work). we should use eventual consistency mode for maximum number. this means N = 3, R = W = 2 (2 + 2 > 3 this time!!!!). health checking should also "just work".
-now for the rainstorm repl (make sure to find a way to compose this nicely) - are clap structs composable?
 
-    ```rust
-    enum RainstormArgs {
-        RainStorm {
-            stages: u64,
-            tasks_per_stage: u64,
-            stages: Vec<Stage>, //imagine we could force this size to be stages with dependent types, ArrayVec maybe? that would be a funny dep to add
-            input_src: PathBuf,
-            dkvs_dest_file: String // will come back to this,
-            exactly_once: bool,
-            autoscale_enabled: bool //we could make an enum that prevents the illegal combo of both of these being true
-            input_rate: u64, //what even is this
-            lw: u64, // only relevant if autoscale?
-            hw: u64, // only relevant if autoscale? - more enums
-        },
-        ListTasks, //storable in dkvs or just in memory of the coordinator - second seems simpler
-        KillTask {
-            vm_id: u64,
-            pid: u64,
-        }, //trivially implementable via grpc
-        DumpLog {
-            vm_id: u64,
-            pid: u64,
-            filename: PathBuf,
-        }, //what is the point of this we have mp1 bro
-        FinalStageOutput {
-            filename: PathBuf,
-        }, //trivial via grpc
-        TerminateRun, //trivial via grpc
-    }
-
-    struct Stage {
-        exe: PathBuf,
-        args: Vec<String> //might be a more idiomatic way to do this - also like we dont want to fuck with clap - not sure where it would ever determine where this ends, so maybe just make this a String during clap parse and shlex it later? - so explicitly quote it
-    }
-    ```
 7. ok so imagine we start some run, what happens?
 
     the eye needs to keep track of a few things.
 
     information about a job entails effectively the entire rainstorm enum + which job is running on which vm - as well as some ID mapping that is generated for each task. - probably nice to maintain a mapping of task IDs to their stage - and then like change that stage somehow - can we get a graph with random access to nodes cleanly? that would be a clean way to store things nicely bc u can just do (get neighbors) - and then insert and remove things in the graph. we could also store all node metadata in this graph itself. then each job is only a graph bc like we can just tack on relevant info where we need.
-8. then - for each task - pick tasks_per_stage different VMs - and send the following payload
 
-    exe 
-
-    argv
-
-    one of { // or we could just choose to maintain the graph all the time
-
-    all possible VM + ID mappings of the results or dkvs_file_prefix to determine where to send it out to (does it matter if everyone gets this in the same order? idts bc consistent hashing stil consistent but who gaf) ,
-    
-    autoscale (the implication being that if this is the case - we have to ask the center node where to send everything every time)
-    
-    }
-
-    exactly once yes no
-
-    your id (such that when someone sends something toa node you know where to send it ti)
-
-    and then return the PID of the process to be saved (this is purely for killing purposes) - although we could decide to not save ths a d then just let the cell manage this
 
 9. also specifically spawn the source job on the machine that made the request (this could just be the return value of this job?)
-10. now on each cell - we expose the following
-    
-    start_job(the above things) -> pid or not
-    
-    start_source_job(the above things) -> pid or not //but this one can't get killed
-    
-    stop_job(id)
-    
-    graceful stop(id) -> for autoscale purposes
-    
-    ls_tasks()
-    
-    clear_up() -> for terminal_run process //bc storms do that
-    
-    process(id, tuple) -> ack one its processed? need to think more abt what actually determines success here
-11. eye exposes the following 
-    
-    start job (with cli opts for RainStorm)
-    
-    things to support other cli commands
-    
-    where_next (key, source stage) - hashes key - divides by number of neighbors in graph
-12. within each task on a cell
-
-    the cell spawns a tokio task who owns this - it races receive on a oneshot sender vs some unix stream and rwites to an output unix stream - both of which are typed
-
-    TODO: SOLVE DEADLOCK MAYBE then - since we have the unix stream primitive - we can determine task death trivially when write returns 0 (deal with input case somewhere else, need to make sure this doesnt deadlock - no readers from a pipe means that writer waits forever) - and then when task dead -  - ask for eye to respawn
-    each cell should maintain a map of VM number to channel such that the return value of the hash function can just be a vm number
 
 ## Miscellaneous 
 - refactor repl into own program
