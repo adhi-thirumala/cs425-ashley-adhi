@@ -7,7 +7,7 @@ use dkvs_client::{
 };
 use dgroup_member::types::Member;
 use dshared::repl::Handler;
-use std::time::SystemTime;
+use std::{net::SocketAddr, time::SystemTime};
 
 use crate::{db::Store, error::Result};
 
@@ -70,9 +70,8 @@ impl Dkvs {
       .collect::<Vec<_>>();
     let ring_id = ring_id(&self.kv.number_map[&self.machine_num]);
     Ok(format!(
-      "Keys (hash) stored at {}:{} with ring_id {ring_id}\n{list:#?}",
-      self.kv.client.ip(),
-      self.kv.client.port()
+      "Keys (hash) stored at {} with ring_id {ring_id}\n{list:#?}",
+      self.kv.client.addr()
     ))
   }
 
@@ -85,8 +84,7 @@ impl Dkvs {
   ) -> Result<String> {
     let ip = dshared::dns::lookup(&vm).await?;
     let member = Member {
-      ip,
-      port,
+      addr: SocketAddr::new(ip, port),
       timestamp: SystemTime::now(),
     };
     let resp = self

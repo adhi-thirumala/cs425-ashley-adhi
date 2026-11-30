@@ -1,7 +1,7 @@
 mod repl;
 mod server;
 mod types;
-use std::path::PathBuf;
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, time::Duration};
 
 use clap::Parser;
 use dkvs_client::{
@@ -9,8 +9,9 @@ use dkvs_client::{
   repl::{Alive, ClientHandler},
 };
 use local_ip_address::local_ip;
+use tonic::transport::Endpoint;
 
-use crate::repl::DrainstormEye;
+use crate::{repl::DrainstormEye, types::cell_service_client::CellServiceClient};
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -32,6 +33,16 @@ struct Args {
 async fn main() -> anyhow::Result<()> {
   let args = Args::parse();
   let (ring, number_map) = new_ring(&args.machines).await?;
+  let machine_channels = number_map
+    .iter()
+    .map(|(&vm, member)| {
+      let addr = member.addr;
+      let channel = Endpoint::from_shared(format!("http://{addr}"))?
+        .connect_timeout(Duration::from_secs(2))
+        .connect_lazy();
+      Ok((vm as u64, CellServiceClient::new(channel)))
+    })
+    .collect::<anyhow::Result<HashMap<_, _>>>()?;
   let client = Client::new(
     ring,
     Options {
@@ -39,10 +50,10 @@ async fn main() -> anyhow::Result<()> {
       r: 2,
       w: 2,
       consistency: Consistency::Strong,
-      ip: local_ip()
-        .expect("trolled by lack of non loopback interface")
-        .to_string(),
-      port: args.port as u32,
+      addr: SocketAddr::new(
+        local_ip().expect("trolled by lack of non loopback interface"),
+        args.port,
+      ),
     },
   )?;
   let eye = DrainstormEye {
@@ -52,6 +63,7 @@ async fn main() -> anyhow::Result<()> {
       alive: Alive::Ring,
     },
     machine_num: args.machine_num.into(),
+    machine_channels,
   };
-  dshared::repl::repl("eye> ", eye).await
+  dshared::repl::repl("drainstorm eye> ", eye).await
 }

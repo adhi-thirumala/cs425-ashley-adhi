@@ -4,10 +4,8 @@ use crate::types::health::{
   ControlRequest, ControlResponse, GossipRequest, GossipResponse, control_request::Opt,
   membership_service_server::MembershipService,
 };
-use anyhow::Context;
 use anyhow::Result;
 use atomic_float::AtomicF32;
-use std::net::IpAddr;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{
   Arc,
@@ -70,19 +68,13 @@ impl MembershipService for MembershipServer {
     if self.suspicion_enabled.load(Relaxed) {
       for node in &gossip.nodes {
         let sus = node.sus();
-        let ip = match node
-          .addr
-          .clone()
-          .context("no address")
-          .and_then(IpAddr::try_from)
-        {
-          Ok(ip) => ip,
+        let addr = match node.socket_addr() {
+          Ok(addr) => addr,
           Err(e) => {
             tracing::error!("could not parse address with error: {}", e.to_string());
             continue;
           }
         };
-        let port = node.port as u16;
         let time = node
           .time
           .and_then(|ts| SystemTime::try_from(ts).ok())
@@ -90,15 +82,14 @@ impl MembershipService for MembershipServer {
 
         match sus {
           crate::types::health::Status::Unspecified => tracing::error!(
-            "Heard node <{}, {}, {:?}> with unspecified status",
-            ip,
-            port,
+            "Heard node <{}, {:?}> with unspecified status",
+            addr,
             time,
           ),
           crate::types::health::Status::Alive => {}
           crate::types::health::Status::Sus => {
             // i'm being suspected!!!!!
-            if ip == self.me.ip && port == self.me.port && time == self.me.timestamp {
+            if addr == self.me.addr && time == self.me.timestamp {
               self
                 .list
                 .send(MembershipListCommand::Increment)
@@ -106,12 +97,12 @@ impl MembershipService for MembershipServer {
                 .map_err(|_| Status::internal("send failed"))?;
             }
             info!(
-              "Heard that node <{}, {}, {:?} is suspicious",
-              ip, port, time
+              "Heard that node <{}, {:?} is suspicious",
+              addr, time
             );
           }
           crate::types::health::Status::Failed => {
-            info!("Heard that node <{}, {}, {:?} has failed", ip, port, time)
+            info!("Heard that node <{}, {:?} has failed", addr, time)
           }
         }
       }

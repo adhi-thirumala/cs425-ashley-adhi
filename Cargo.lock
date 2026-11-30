@@ -562,7 +562,6 @@ dependencies = [
  "chrono",
  "clap",
  "dshared",
- "hyper-util",
  "local-ip-address",
  "prost",
  "prost-types",
@@ -573,7 +572,6 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
- "tower",
  "tracing",
 ]
 

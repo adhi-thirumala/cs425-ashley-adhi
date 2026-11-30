@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use append_only_vec::AppendOnlyVec;
 use chrono::{DateTime, Utc};
 use local_ip_address::local_ip;
@@ -14,8 +14,7 @@ pub(crate) mod health {
 
 #[derive(PartialEq, Eq, Hash, Clone, Copy, Debug)]
 pub struct Member {
-  pub ip: IpAddr,
-  pub port: u16,
+  pub addr: SocketAddr,
   pub timestamp: SystemTime,
 }
 
@@ -39,10 +38,21 @@ pub struct SusList {
 impl Member {
   pub fn me(port: u16) -> Self {
     Self {
-      ip: local_ip().expect("don't have a non-loopback network interface"),
-      port,
+      addr: SocketAddr::new(
+        local_ip().expect("don't have a non-loopback network interface"),
+        port,
+      ),
       timestamp: SystemTime::now(),
     }
+  }
+}
+
+impl health::Node {
+  /// The wire format splits the address into `addr` and `port`; rejoin them on decode.
+  pub(crate) fn socket_addr(&self) -> Result<SocketAddr> {
+    let ip = IpAddr::try_from(self.addr.clone().context("no address")?)?;
+    let port = u16::try_from(self.port).map_err(|_| anyhow!("port {} out of range", self.port))?;
+    Ok(SocketAddr::new(ip, port))
   }
 }
 
@@ -97,9 +107,8 @@ impl fmt::Display for SusList {
     self.list.iter().try_for_each(|value| {
       Ok(writeln!(
         f,
-        "{}:{} at {}",
-        value.0.ip,
-        value.0.port,
+        "{} at {}",
+        value.0.addr,
         Into::<DateTime<Utc>>::into(value.1).format("%Y-%m-%d %H:%M:%S")
       )?)
     })?;
@@ -107,14 +116,14 @@ impl fmt::Display for SusList {
   }
 }
 
-impl Into<SocketAddr> for Member {
-  fn into(self) -> SocketAddr {
-    SocketAddr::new(self.ip, self.port)
+impl From<Member> for SocketAddr {
+  fn from(member: Member) -> Self {
+    member.addr
   }
 }
 
 impl fmt::Display for Member {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    write!(f, "{}:{}", self.ip, self.port)
+    write!(f, "{}", self.addr)
   }
 }

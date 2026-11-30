@@ -73,9 +73,8 @@ async fn list_mem(context: &Context) -> ReplReturn {
 
 fn list_self(context: &Context) -> ReplReturn {
   Ok(Some(format!(
-    "{}:{} joined at {}",
-    context.me.ip,
-    context.me.port,
+    "{} joined at {}",
+    context.me.addr,
     Into::<DateTime<Utc>>::into(context.me.timestamp).format("%Y-%m-%d %H:%M:%S")
   )))
 }
@@ -89,9 +88,8 @@ fn join(context: &Context) -> ReplReturn {
 
 fn leave(context: &Context) -> ReplReturn {
   info!(
-    "node at {}:{} joined at {} left",
-    context.me.ip,
-    context.me.port,
+    "node at {} joined at {} left",
+    context.me.addr,
     Into::<DateTime<Utc>>::into(context.me.timestamp)
       .format("%Y-%m-%d %H:%M:%S")
       .to_string()
