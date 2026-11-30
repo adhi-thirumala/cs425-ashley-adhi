@@ -2,8 +2,7 @@ use crate::query::QueryRequest;
 use crate::query::query_client::QueryClient;
 use anyhow::bail;
 use append_only_vec::AppendOnlyVec;
-use dshared::{MAX_MESSAGE_SIZE, Machine, into_machines};
-use hickory_resolver::{Resolver, net::runtime::TokioRuntimeProvider};
+use dshared::{MAX_MESSAGE_SIZE, Machine, dns::Dns, into_machines};
 use std::sync::Arc;
 use std::{
   error::Error,
@@ -30,7 +29,7 @@ struct Summary {
 pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error> {
   tracing::debug!("running grep query {}", query);
   let machines = into_machines(config).await?;
-  let resolver = Resolver::builder_tokio()?.build()?;
+  let dns = Dns::new()?;
   let stdout = Arc::new(Mutex::new(stdout()));
   let start = Arc::new(Instant::now());
   let times = Arc::new(AppendOnlyVec::<Duration>::new());
@@ -40,10 +39,10 @@ pub async fn client(config: PathBuf, query: String) -> Result<(), anyhow::Error>
     .map(|machine| {
       let query = query.clone();
       let stdout = stdout.clone();
-      let resolver = resolver.clone();
+      let dns = dns.clone();
       let start = start.clone();
       let times = times.clone();
-      async move { process(query, stdout, machine, resolver, start, times).await }
+      async move { process(query, stdout, machine, dns, start, times).await }
     })
     .collect::<JoinSet<_>>();
 
@@ -81,30 +80,11 @@ async fn process(
   command: String,
   stdout: Arc<Mutex<Stdout>>,
   machine: Machine,
-  resolver: Resolver<TokioRuntimeProvider>,
+  dns: Dns,
   start_time: Arc<Instant>,
   times: Arc<AppendOnlyVec<Duration>>,
 ) -> anyhow::Result<Summary> {
-  let lookup_ip = match resolver.lookup_ip(&machine.hostname).await {
-    Ok(li) => li,
-    Err(e) => {
-      bail!(
-        "failed to resolve IP for hostname {} with error {}",
-        machine.hostname,
-        e.to_string()
-      );
-    }
-  };
-
-  let ip = match lookup_ip.iter().next() {
-    Some(ip) => {
-      tracing::debug!("{} resolved to {}", machine.hostname, ip.to_string());
-      ip
-    }
-    None => {
-      bail!("no dns records found for {}", machine.hostname);
-    }
-  };
+  let ip = dns.lookup(&machine.hostname).await?;
 
   let uri = format!("http://{}:{}", ip.to_string(), machine.port);
   tracing::debug!("trying to connect to {}", uri);

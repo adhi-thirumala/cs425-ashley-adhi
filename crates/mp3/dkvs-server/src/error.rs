@@ -1,5 +1,5 @@
 use dkvs_client::error::{DKVSError, ReplError};
-use hickory_resolver::net::NetError;
+use dshared::dns::DnsError;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -14,7 +14,7 @@ pub enum ServerError {
   Db(#[from] rocksdb::Error),
 
   #[error(transparent)]
-  Net(#[from] NetError),
+  Dns(#[from] DnsError),
 }
 
 pub type Result<T, E = ServerError> = std::result::Result<T, E>;

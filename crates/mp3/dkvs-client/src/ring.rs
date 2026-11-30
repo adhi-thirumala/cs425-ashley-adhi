@@ -1,7 +1,5 @@
-use anyhow::anyhow;
 use dgroup_member::types::Member;
-use dshared::into_machines;
-use hickory_resolver::Resolver;
+use dshared::{dns::Dns, into_machines};
 use std::{
   collections::{BTreeMap, HashMap},
   hash::{Hash, Hasher},
@@ -24,26 +22,14 @@ pub fn ring_id(member: &Member) -> u64 {
 }
 
 pub async fn new_ring(path: &Path) -> anyhow::Result<(Ring, HashMap<u16, Member>)> {
-  let resolver = Resolver::builder_tokio()?.build()?;
+  let dns = Dns::new()?;
   let mut handles = into_machines(path)
     .await?
     .into_iter()
     .map(|machine| {
-      let resolver = resolver.clone();
+      let dns = dns.clone();
       async move {
-        let ip = resolver
-          .lookup_ip(&machine.hostname)
-          .await
-          .map_err(|e| {
-            anyhow!(
-              "failed to resolve IP for hostname {} with error {}",
-              machine.hostname,
-              e.to_string()
-            )
-          })?
-          .iter()
-          .next()
-          .ok_or_else(|| anyhow!("no dns records found for {}", machine.hostname))?;
+        let ip = dns.lookup(&machine.hostname).await?;
         Ok::<_, anyhow::Error>((
           Member {
             ip,

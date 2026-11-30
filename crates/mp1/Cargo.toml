@@ -8,7 +8,6 @@ anyhow = { workspace = true }
 append-only-vec = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
-hickory-resolver = { workspace = true }
 prost = { workspace = true }
 serde = { workspace = true }
 shlex = { workspace = true }

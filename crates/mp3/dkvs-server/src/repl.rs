@@ -7,7 +7,6 @@ use dkvs_client::{
 };
 use dgroup_member::types::Member;
 use dshared::repl::Handler;
-use hickory_resolver::Resolver;
 use std::time::SystemTime;
 
 use crate::{db::Store, error::Result};
@@ -84,13 +83,7 @@ impl Dkvs {
     filename: String,
     port: u16,
   ) -> Result<String> {
-    let ip = Resolver::builder_tokio()?
-      .build()?
-      .lookup_ip(&vm)
-      .await?
-      .into_iter()
-      .next()
-      .ok_or(hickory_resolver::net::NetError::NoConnections)?;
+    let ip = dshared::dns::lookup(&vm).await?;
     let member = Member {
       ip,
       port,

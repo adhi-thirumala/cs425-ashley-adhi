@@ -9,7 +9,6 @@ append-only-vec.workspace = true
 atomic_float.workspace = true
 clap.workspace = true
 chrono.workspace = true
-hickory-resolver.workspace = true
 hyper-util.workspace = true
 serde.workspace = true
 tokio.workspace = true

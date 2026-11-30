@@ -13,7 +13,6 @@ use crate::types::health::membership_service_client::MembershipServiceClient;
 use crate::types::{Health, Member};
 use anyhow::{Context, Result, bail};
 use dshared::{MAX_MESSAGE_SIZE, Machine};
-use hickory_resolver::Resolver;
 use tokio::task::JoinSet;
 use tokio::{
   select,
@@ -248,15 +247,9 @@ pub async fn gossip(
 
 async fn contact_introducer(tx: Sender<MembershipListCommand>, introducer: Machine) {
   // when we first start, we try to contact the introducer.  hopefully, they send a membership list back
-  let resolver = Resolver::builder_tokio()
-    .expect("please work")
-    .build()
-    .expect("please");
-  let lookup_ip = resolver
-    .lookup_ip(&introducer.hostname)
+  let introducer_ip = dshared::dns::lookup(&introducer.hostname)
     .await
-    .expect("we can look up the ip");
-  let introducer_ip = lookup_ip.iter().next().expect("the iter works");
+    .expect("we can look up the introducer ip");
   let introducer_port = introducer.port;
   let (sender, receive) = oneshot::channel();
   if let Err(e) = tx

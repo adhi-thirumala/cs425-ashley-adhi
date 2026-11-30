@@ -1,3 +1,4 @@
+pub mod dns;
 pub mod repl;
 
 use anyhow::Result;
