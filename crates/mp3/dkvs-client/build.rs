@@ -3,7 +3,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .build_server(false)
     .bytes("PutRequest.value")
     .bytes("Entry.value")
-    .compile_protos(&["kv/v1/kv.proto"], &["kv/v1"])?;
+    .compile_protos(&["../../../proto/kv/v1/kv.proto"], &["../../../proto"])?;
 
   Ok(())
 }
