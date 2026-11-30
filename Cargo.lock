@@ -622,6 +622,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "clap",
  "dgroup-member",
  "dshared",
  "hickory-resolver",
@@ -659,8 +660,27 @@ version = "0.1.0"
 name = "drainstorm-eye"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "append-only-vec",
+ "atomic_float",
+ "bytes",
+ "clap",
+ "dgroup-member",
  "dkvs-client",
+ "dshared",
+ "hickory-resolver",
+ "local-ip-address",
+ "prost",
+ "rand",
+ "rocksdb",
+ "shlex 2.0.1",
+ "thiserror",
  "tokio",
+ "toml",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "tracing",
 ]
 
 [[package]]

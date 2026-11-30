@@ -4,4 +4,26 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+anyhow.workspace = true
+append-only-vec.workspace = true
+atomic_float.workspace = true
+bytes.workspace = true
+clap.workspace = true
+dgroup-member.workspace = true
 dkvs-client.workspace = true
+dshared.workspace = true
+hickory-resolver.workspace = true
+local-ip-address.workspace = true
+prost.workspace = true
+rand.workspace = true
+rocksdb.workspace = true
+shlex.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+tonic-prost-build.workspace = true
