@@ -1,0 +1,60 @@
+syntax = "proto3";
+package drainstorm.v1;
+
+import "google/protobuf/empty.proto";
+import "drainstorm/v1/common.proto";
+
+service EyeService {
+  // REPL
+  rpc StartJob(StartJobRequest) returns (google.protobuf.Empty);
+  rpc ListTasks(google.protobuf.Empty) returns (ListTasksResponse);
+  rpc KillTask(TaskRef) returns (google.protobuf.Empty);
+  rpc ResolveTask(TaskRef) returns (DropId);
+  rpc TerminateRun(google.protobuf.Empty) returns (google.protobuf.Empty);
+
+  // Cell
+  rpc ReportRates(ReportRatesRequest) returns (google.protobuf.Empty);
+  rpc TaskDied(DropId) returns (google.protobuf.Empty);
+}
+
+message JobSpec {
+  uint32 tasks_per_stage = 1;
+  repeated Stage stages = 2;
+  string input_src_file = 3;
+  string dkvs_dest_file = 4;
+  optional uint64 input_rate = 5;
+  Mode mode = 6;
+}
+
+message StartJobRequest {
+  JobSpec spec = 1;
+  // VM that ran RainStorm; the source drop is placed here.
+  uint64 source_vm = 2;
+}
+
+message TaskRef {
+  uint64 vm = 1;
+  uint32 pid = 2;
+}
+
+message TaskInfo {
+  DropId id = 1;
+  uint64 vm = 2;
+  uint32 pid = 3;
+  string op_exe = 4;
+  string audit_file = 5;
+}
+
+message ListTasksResponse {
+  repeated TaskInfo tasks = 1;
+}
+
+message DropRate {
+  DropId id = 1;
+  double tuples_per_sec = 2;
+}
+
+message ReportRatesRequest {
+  uint64 vm = 1;
+  repeated DropRate rates = 2;
+}

@@ -1,0 +1,46 @@
+syntax = "proto3";
+package drainstorm.v1;
+
+import "google/protobuf/empty.proto";
+import "drainstorm/v1/common.proto";
+
+service CellService {
+  // Eye
+  rpc StartJob(DropSpec) returns (DropStarted);
+  rpc StopJob(DropId) returns (google.protobuf.Empty);
+  rpc Drain(DropId) returns (google.protobuf.Empty);
+  rpc UpdateTopology(Topology) returns (google.protobuf.Empty);
+  rpc ClearUp(google.protobuf.Empty) returns (google.protobuf.Empty);
+
+  // Upstream cells
+  rpc Process(stream ProcessRequest) returns (stream Ack);
+}
+
+message DropSpec {
+  DropId id = 1;
+  Stage stage = 2;
+  Mode mode = 3;
+  Topology topology = 4;
+}
+
+message DropStarted {
+  uint32 pid = 1;
+  string audit_file = 2;
+}
+
+message ProcessRequest {
+  DropId dest = 1;
+  Tuple tuple = 2;
+}
+
+enum AckStatus {
+  ACK_STATUS_UNSPECIFIED = 0;
+  ACK_STATUS_OK = 1;
+  // Sender's topology is stale; resend after the next topology update.
+  ACK_STATUS_WRONG_CELL = 2;
+}
+
+message Ack {
+  TupleId id = 1;
+  AckStatus status = 2;
+}

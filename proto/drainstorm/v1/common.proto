@@ -1,0 +1,49 @@
+syntax = "proto3";
+package drainstorm.v1;
+
+import "google/protobuf/empty.proto";
+
+// Stable across restarts; DKVS logs are keyed by this.
+message DropId {
+  uint32 stage = 1;
+  uint32 index = 2;
+}
+
+// Deterministic: source line number, then output index at each stage, e.g. [42, 1, 0].
+message TupleId {
+  repeated uint64 path = 1;
+}
+
+message Tuple {
+  TupleId id = 1;
+  string key = 2;
+  bytes value = 3;
+}
+
+message Stage {
+  string exe = 1;
+  repeated string args = 2;
+}
+
+message Autoscale {
+  uint64 lw = 1;
+  uint64 hw = 2;
+}
+
+message Mode {
+  oneof mode {
+    google.protobuf.Empty plain = 1;
+    google.protobuf.Empty exactly_once = 2;
+    Autoscale autoscale = 3;
+  }
+}
+
+// vms[i] hosts DropId{stage, i}; stage is this entry's position in Topology.stages.
+message StageTopology {
+  repeated uint64 vms = 1;
+}
+
+message Topology {
+  uint64 version = 1;
+  repeated StageTopology stages = 2;
+}

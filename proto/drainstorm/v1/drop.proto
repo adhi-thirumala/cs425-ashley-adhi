@@ -1,0 +1,30 @@
+syntax = "proto3";
+package drainstorm.v1;
+
+import "google/protobuf/empty.proto";
+import "drainstorm/v1/common.proto";
+
+// Hosted by the cell over the socketpair it hands each drop.
+service DropService {
+  rpc Run(stream FromDrop) returns (stream ToDrop);
+}
+
+message ToDrop {
+  oneof msg {
+    Tuple tuple = 1;
+    google.protobuf.Empty drain = 2;
+  }
+}
+
+message Output {
+  TupleId input = 1;
+  repeated Tuple tuples = 2;
+}
+
+message FromDrop {
+  oneof msg {
+    Output output = 1;
+    // Input is durably logged; cell may ack it upstream.
+    TupleId ack = 2;
+  }
+}
