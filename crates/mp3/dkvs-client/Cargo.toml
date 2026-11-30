@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
+clap.workspace = true
 dgroup-member.workspace = true
 dshared.workspace = true
 hickory-resolver.workspace = true

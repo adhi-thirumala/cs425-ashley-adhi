@@ -5,6 +5,7 @@ pub mod kv {
 mod client;
 mod constants;
 pub mod error;
+pub mod repl;
 mod ring;
 
 pub use client::{Client, Consistency, Options};

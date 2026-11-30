@@ -69,5 +69,22 @@ impl NodeError {
   }
 }
 
+#[derive(Error, Debug)]
+pub enum ReplError {
+  #[error(transparent)]
+  Dkvs(#[from] DKVSError),
+
+  #[error("io on {path}: {source}")]
+  Io {
+    path: std::path::PathBuf,
+    #[source]
+    source: std::io::Error,
+  },
+
+  #[error("failed to query membership list with error {error}")]
+  Membership { error: String },
+}
+
 pub type Result<T, E = DKVSError> = std::result::Result<T, E>;
 pub type NodeResult<T, E = NodeError> = std::result::Result<T, E>;
+pub type ReplResult<T, E = ReplError> = std::result::Result<T, E>;

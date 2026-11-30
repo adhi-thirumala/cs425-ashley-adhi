@@ -10,7 +10,10 @@ use dkvs::{
   repl::Dkvs,
   server::{DkvServer, DkvServiceServer},
 };
-use dkvs_client::{Client, Consistency, Options, new_ring};
+use dkvs_client::{
+  Client, Consistency, Options, new_ring,
+  repl::{Alive, ClientHandler},
+};
 use dshared::{Machine, init_logging};
 use local_ip_address::local_ip;
 use std::{
@@ -87,10 +90,12 @@ async fn main() -> anyhow::Result<()> {
   let repl = dshared::repl::repl(
     "dkvs> ",
     Dkvs {
-      client: client.clone(),
-      membership_sender: tx.clone(),
+      kv: ClientHandler {
+        client: client.clone(),
+        number_map,
+        alive: Alive::Membership(tx.clone()),
+      },
       store: store.clone(),
-      number_map,
       machine_num: args.machine_num.into(),
       dgroup: dgroup_member::command::Context {
         tx: tx.clone(),
