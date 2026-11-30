@@ -11,23 +11,18 @@ use std::{
 use tokio::task::JoinSet;
 use xxhash_rust::xxh3::{Xxh3, xxh3_64};
 
-/// Consistent-hashing ring: ring id -> member.
 pub type Ring = BTreeMap<u64, Member>;
 
-/// Position of a key on the ring.
 pub fn hash(k: &str) -> u64 {
   xxh3_64(k.as_bytes())
 }
 
-/// Position of a member on the ring.
 pub fn ring_id(member: &Member) -> u64 {
   let mut hasher = Xxh3::default();
   member.hash(&mut hasher);
   hasher.finish()
 }
 
-/// Resolves every machine in the `machines` file and places it on the ring.
-/// Also returns machine number -> member.
 pub async fn new_ring(path: &Path) -> anyhow::Result<(Ring, HashMap<u16, Member>)> {
   let resolver = Resolver::builder_tokio()?.build()?;
   let mut handles = into_machines(path)

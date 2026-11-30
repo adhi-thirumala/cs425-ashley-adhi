@@ -1,5 +1,4 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-  // messages + client stub only; dkvs-server generates the server trait against these types
   tonic_prost_build::configure()
     .build_server(false)
     .bytes("PutRequest.value")

@@ -133,7 +133,6 @@ async fn makedb(
   value_size: usize,
 ) -> anyhow::Result<()> {
   // the ring decides placement exactly as the coordinator does (replicas with no alive filter)
-  // placement only: channels connect lazily, so no RPCs happen
   let client = client(ring, Consistency::Strong, 1, 1)?;
   let mut tasks = JoinSet::new();
   for (num, me) in nums {
@@ -291,7 +290,7 @@ async fn probe(nums: HashMap<u16, Member>, target: u16, iters: usize) -> anyhow:
       samples.push(($name, v));
     }};
   }
-  // an empty ring leaves the channel map empty, forcing `connect` down its fresh-connection path
+  // an empty channel map forces `connect` down its fresh-connection path
   let fresh = client(Ring::new(), Consistency::Strong, 1, 1)?;
   time!("connect only", fresh.connect(member).await?);
   time!(

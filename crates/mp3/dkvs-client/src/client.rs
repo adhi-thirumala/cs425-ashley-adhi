@@ -44,16 +44,10 @@ pub struct Options {
   pub r: usize,
   pub w: usize,
   pub consistency: Consistency,
-  /// writer id stamped into every version tag this client writes
   pub ip: String,
   pub port: u32,
 }
 
-/// Quorum coordinator over the ring.
-///
-/// Cloning is cheap and every clone shares the ring, the consistency mode, and one lazily
-/// connected tonic `Channel` per ring member. Clones of a `Channel` multiplex over the same
-/// HTTP/2 connection, so concurrent requests from any clone share it.
 #[derive(Clone)]
 pub struct Client {
   ring: Arc<Ring>,
@@ -103,8 +97,6 @@ fn get_newest(results: Vec<GetResponse>) -> Option<Entry> {
     })
 }
 
-/// Joins `tasks` until `needed` succeed; on failure, reports a timeout when the timed-out nodes
-/// alone could have made up the quorum.
 async fn collect_quorum<T: Send + 'static>(
   tasks: &mut JoinSet<NodeResult<T>>,
   needed: usize,
@@ -177,13 +169,10 @@ impl Client {
     *self.consistency.read().unwrap()
   }
 
-  /// Changes the mode for this client and every clone of it.
   pub fn set_consistency(&self, consistency: Consistency) {
     *self.consistency.write().unwrap() = consistency;
   }
 
-  /// Read `k` from a quorum. `alive` is the current membership; ring members missing from it are
-  /// skipped. `Ok(None)` means the key does not exist.
   pub async fn get(&self, k: String, alive: &[Member]) -> Result<Option<Entry>> {
     match self.consistency() {
       Consistency::Strong => self.read_linearizable(k, alive).await,
@@ -191,10 +180,9 @@ impl Client {
     }
   }
 
-  /// Write `v` under `k` to a quorum; returns the replicas that acked.
   pub async fn put(&self, k: String, v: Bytes, alive: &[Member]) -> Result<Vec<Member>> {
     let timestamp = match self.consistency() {
-      // if absent, the empty value has timestamp zero
+      // if not existent - just use empty file and timestamp zero
       Consistency::Strong => {
         self
           .request_get(k.clone(), false, alive)
@@ -216,8 +204,6 @@ impl Client {
     self.request_write(k, entry, alive).await
   }
 
-  /// The replicas responsible for `k`, filtered to `alive` when given, and the quorum size `op`
-  /// needs under the current mode.
   pub fn replicas(
     &self,
     k: &str,
@@ -257,7 +243,6 @@ impl Client {
     Ok((replicas, needed))
   }
 
-  /// The shared channel for ring members; a fresh connection for anything else.
   pub async fn connect(&self, member: Member) -> NodeResult<Rpc> {
     let addr: SocketAddr = member.into();
     if let Some(conn) = self.channels.get(&addr) {
@@ -280,7 +265,6 @@ impl Client {
     }
   }
 
-  /// Read `k` from a single node, bypassing quorum.
   pub async fn get_from(&self, member: Member, k: String, value: bool) -> NodeResult<GetResponse> {
     self
       .connect(member)
@@ -291,7 +275,6 @@ impl Client {
       .map_err(rpc_error(member))
   }
 
-  /// Unconditionally offer `entry` to a single node; it keeps the newer version.
   pub async fn put_to(&self, member: Member, k: String, entry: Entry) -> NodeResult<()> {
     self
       .connect(member)
@@ -305,7 +288,6 @@ impl Client {
       .map_err(rpc_error(member))
   }
 
-  /// Switch a node's consistency mode (the node also clears its store).
   pub async fn set_mode(&self, member: Member, mode: kv::Mode) -> NodeResult<()> {
     self
       .connect(member)
@@ -316,7 +298,6 @@ impl Client {
       .map_err(rpc_error(member))
   }
 
-  /// Ask a node to coordinate a put of a random value under `k`.
   pub async fn multi_put(&self, member: Member, k: String) -> NodeResult<()> {
     self
       .connect(member)
@@ -359,7 +340,8 @@ impl Client {
               Err(e) => tracing::error!("{e}"),
             }
           }
-          // None when there was nothing to read (not timeout or failed quorum), so nothing to repair
+          // maximum is None when there was nothing to read (not timeout or failed quorum)
+          // so we have nothing to read repair
           if let Some(entry) = get_newest(results) {
             tracing::info!(
               "Performing read repair with value timestamped with {}",
