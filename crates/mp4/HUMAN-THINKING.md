@@ -2,7 +2,8 @@
 
 > (d)RainStorm is a stream-processing framework where users specify a sequence of transformations on input data to produce one or more streams of output data [. . . that] can run on an arbitrary number of machines
 
-https://piazza.com/class/mswcsieiaip5ju/post/492
+Good questions: https://piazza.com/class/mswcsieiaip5ju/post/492
+Demo instructions: https://piazza.com/class/mswcsieiaip5ju/post/483
 
 ## random musings
 - tokio io uring for file would be hype since we're effectively always reading  - but also rocksdb isnt io uring so who gaf
@@ -56,6 +57,15 @@ RainStorm <Nstages> <Mtasks_per_stage> \
 - Filter: filter out tuples that don't satisfy a condition, and send remaining to the next stage
 - AggregateByKey: maintain a running aggregate statistic of all records seen so far and pass the aggregate to the next stage
 
+>Stage 2 (AggregateByKey): Group by the Nth column in the dataset (column count starts from 0) and count the number of lines in each group. 
+>
+>N will be provided during the demo 
+>
+>You should treat missing data as an empty string - a key of its own.  Treat the single space (' ') as a separate key.
+>
+>Note that the system should partition outputs from stage1 to stage2 so that stage2 can compute per-key counts correctly.  Your design should not use a separate stage to combine subcounts for a given key. You can avoid this situation by partitioning the keyspace between your AggregateByKey tasks."
+
+really suspicioys
 ## Assumptions
 - **assume the leader and source stage task will never fail**
 - will not crash or stop any of the VMs or DKVS tasks
@@ -63,11 +73,12 @@ RainStorm <Nstages> <Mtasks_per_stage> \
 - ech task is a separate process 
     - wow IPC time!!!!
 - DKVS is assumed to be always available
-- Note that we will fail only tasks that implement filter or transform operators and not fail stateful ones that implement aggregation.
+- "Note that we will fail only tasks that implement filter or transform operators and not fail stateful ones that implement aggregation."
 - only one of exactly-once or autoscaling is enabled at a time, never both
 - no failures will be triggered when autoscale is enabled
 - "You can make assumptions about where you will invoke the rainstorm executable (e.g., from the leader machine)"
     - "Yes, you can assume that the leader is fixed."
+- "We will run one at a time, but RainStorm instances should not conflict with each other."
 
 ## Their expectations
 - each stage must have multiple tasks
@@ -78,7 +89,6 @@ RainStorm <Nstages> <Mtasks_per_stage> \
         - must not result in incorrect outputs
 - do not require autoscaling a stateful stage
 - "Configure MP3 to store 3 copies of each key (i.e., N=3) with R=2 and W=2."
-- "We will run one at a time, but RainStorm instances should not conflict with each other."
 
 ## Modes
 ### Exactly-once semantics
@@ -90,18 +100,29 @@ what if this is off btw - do we just accept correctness issues?
 
 i think the spec's description of ACKing tuples sounds fine enough
 
-the log replay part for failed tasks is interesting
+#### LOG REPLAY
+"each stage must track which tuples it has processed and *which tuples have been processed by the next stage*"
+- this is the buffer of tuples which have been processed but not ack'd by the next stage
+- what is a good way to store this? ` <<TASK_ID>#PENDING#<increasing_integer>, CSV_OF_TUPLES>`, where `increasing_integer` is if the buffer is > 1 MiB?
+- it is also possible that a restarted task, via some extremely delayed message, receives a tuple that has been processed by itself and the next stage.  thus, a drop must also maintain a `<<TASK_ID>#SEEN#<increasing_integer>, <line numbers>>`
+- both of these must be continuously updated?
+    - on each tuple processing, the task updates the kv with the new v?
+    - optimization: batching
+        - but this is bad for non-graceful failures, aka the only failure mode we're expected to accomodate
+    - task must also maintain `increasing_integer`
+- prefix these with something that distinguishes entries per job
 
+#### ????
 i don't immediately know why they say this: "You can also use `op_args` to pass in a boolean flag that indicates if this is a stateful operator."
-
-    don't tell me they are implying "oh this is a stateful operator we know it won't fail in our demo so actually we don't need to persist it to the dkvs!!"
+- don't tell me they are implying "oh this is a stateful operator we know it won't fail in our demo so actually we don't need to persist it to the dkvs!!"
+- surely we can write a rust exe that can handle aggregation all on its own, without the drop needing to do anything meaningful
 
 ### Autoscaling
 > dynamic adjustment of task count in each stage based on processing load.
 
-`INPUT_RATE`: "controls only the first stage's input rate"
-`LW`: lower bound rate for any stage?
-`HW`: higher bound rate for any stage?
+- `INPUT_RATE`: "controls only the first stage's input rate"
+- `LW`: lower bound rate for any stage?
+- `HW`: higher bound rate for any stage?
 
 scale down without breaking things seems so crazy - i think the tech is to remove it from the graph so uture things never get it - and then wait for it to have 0 incoming network requests - but what if the network is slow?? (not going to happen irl but still) - actually jsut time ppl out anywyas so this is fine - and dont accept incoming connections. connection draining!!!!
 
@@ -121,10 +142,35 @@ i am tempted to do this
 ### Eye
 autoscaling and task membership
 
-### ~~resource manager~~ Cell
+atomic float - and then have a tokio timer go off every second which reports it and resets it to 0 (should atomically xchg with 0 to make sure that we get an accurate number and dont not measure anything) and then tell it back to the eye so the eye can keep track of things - make RM a tokio task
+
+expose
+- start job (with cli opts for RainStorm)
+- things to support other cli commands
+- where_next (key, source stage) - hashes key - divides by number of neighbors in graph
+
+"so the controller is still in the same process" - Eye exists within a cell?
+
+### Cell
 exactly one per node
 
-atomic float - and then have a tokio timer go off every second which reports it and resets it to 0 (should atomically xchg with 0 to make sure that we get an accurate number and dont not measure anything) and then tell it back to the eye so the eye can keep track of things - make RM a tokio task
+
+cell is really stupid
+<!-- 
+- start task
+- kill task
+- receive tuple (and forward to drop)
+- send tuple (to next cell-drop) 
+-->
+
+each Cell exposes
+- start_job(the above things) -> pid or not
+- start_source_job(the above things) -> pid or not //but this one can't get killed
+- stop_job(id)
+- graceful stop(id) -> for autoscale purposes
+- ls_tasks()
+- clear_up() -> for terminal_run process //bc storms do that
+- process(id, tuple) -> ack one its processed? need to think more abt what actually determines success here
 
 ### Drop
 arbitrary number per node/job
@@ -132,6 +178,12 @@ arbitrary number per node/job
 exactly-once handled at this level?  thin wrapper around exec op_exe?
 impls some trait so we know exactly what it does - is only a grpc client
 
+each Drop
+- CHANGE: GRPC OVER UNIX DOMAIN SOCKET
+- the cell spawns a tokio task who owns this - it races receive on a oneshot sender vs some unix stream and rwites to an output unix stream - both of which are typed
+- TODO: SOLVE DEADLOCK MAYBE then - since we have the unix stream primitive - we can determine task death trivially when write returns 0 (deal with input case somewhere else, need to make sure this doesnt deadlock - no readers from a pipe means that writer waits forever) - and then when task dead -  - ask for eye to respawn
+- each cell should maintain a map of VM number to channel such that the return value of the hash function can just be a vm number
+    
 ### Band
 what is there to elaborate on
 
@@ -216,56 +268,78 @@ fn parse_stages(n_stages: u8, ops: Vec<String>) -> Result<Vec<Stage>, clap::Erro
 }
 ```
 
-### Work for VM1:
-1. Tell Eye about job (tell what specifically?)
-2. Spawn Front that turns lines into (linenumber, line)
+### Operation
+#### what is an ACK
+- under exactly once, an ACK from a drop means a tuple has been **processed** at any point in time 
+    - "associate a unique ID with each outgoing tuple"
+- under autoscaling, an ACK from a drop means a tuple has been **received**
+    - this is just to align with "at-least-once delivery semantic" per-the-spec (which doesn't necessarily enail at-least-once processing)
+
+#### wahoo
+1. run drainstorm command on leader that is running the eye and has the input source file
+    - parse command and determine what drops are being run where
+2. send commands to corresponding VMs/cells telling them to startup their drops
+    ```proto
+    exe
+    argv
+    graph topology of drops and bands
+      - might need to send autoscale:true|false to correctly ACK
+    exactly_once:true|false
+    the drop's id
+    ```
+    - wait for them to respond with drop PID (for killing later)
+    - if no response after timeout, tell them again to create drop?
+        - if slow request, receiver should know not to create duplicate drops (idempotent via task id)
+    - drops should heartbeat to... ~~the eye?~~ the cell (seems better), configure with detection within 3s
+3. spawn front and send tuples
+    - front has awareness of the network topology and knows where to send tuples to next (alternatively +1 network hop)
+    - if INPUT_RATE defined, output at INPUT_RATE
     ```rust
     struct Input {
         line_number: u64,
         line: String, //?? not sure abt this one - maybe Vec<u8>/Bytes::bytes
     }
     ```
-3. Output tuples at `INPUT_RATE` if present, or as fast as possible, to tasks in next stage
-    1. how does it know who's next
-
-### Work for Eye:
-"so the controller is still in the same process" - Eye exists within a cell?
-
-- Keep track of entire Rainstorm enum
-- determine which drops are on which VM, drop ID mapping to stage
-    - construct graph of stage ordering and drop mapping
-- and for each stage, pick $tasks\_per\_stage$ different VMs and send the following payload
-    - exe
-    - argv
-    - graph topology of drops and bands
-        - if the eye sends topology updates, can we get away with not sending autoscale:true|false?
-    - exactly_once:true|false
-    - the drop's id
-    - VM ack's with Drop PID for killing
-- expose
-    - start job (with cli opts for RainStorm)
-    - things to support other cli commands
-    - where_next (key, source stage) - hashes key - divides by number of neighbors in graph
-
-### Work for other VMs: 
--  Either Cells receive tuples and forward them to Drops or Drops recieve them directly and there is some communication for each Drop to know where to forward their tuples to
-    - weird tech seems to encode metadata about the job (where to send what) into dkvs such that nodes can just read from that
-- each Cell exposes
-    - start_job(the above things) -> pid or not
-    - start_source_job(the above things) -> pid or not //but this one can't get killed
-    - stop_job(id)
-    - graceful stop(id) -> for autoscale purposes
-    - ls_tasks()
-    - clear_up() -> for terminal_run process //bc storms do that
-    - process(id, tuple) -> ack one its processed? need to think more abt what actually determines success here
-- each Drop
-    - CHANGE: GRPC OVER UNIX DOMAIN SOCKET
-    - the cell spawns a tokio task who owns this - it races receive on a oneshot sender vs some unix stream and rwites to an output unix stream - both of which are typed
-    - TODO: SOLVE DEADLOCK MAYBE then - since we have the unix stream primitive - we can determine task death trivially when write returns 0 (deal with input case somewhere else, need to make sure this doesnt deadlock - no readers from a pipe means that writer waits forever) - and then when task dead -  - ask for eye to respawn
-    - each cell should maintain a map of VM number to channel such that the return value of the hash function can just be a vm number
-
-### Unknown:
-- DKVS
+    - if exactly once: maybe sequentially number all tuples for duplicate detection
+        - why can't i use line number?
+        - i'm going to use line number
+    - if autoscaling: it's part of the tuple anyway just send it
+4. operation
+    1.  cell/drop
+        - cells recieve tuples and forward them to the corresponding drop
+        - on cell receiving processed tuple:
+            - recheck destination on each retry
+            - if exactly-once: log and persist the processing of the tuple in DKVS (seen and pending), cell continuously sends to next cell until ACK
+                - once subsequent task has processed and persisted the result of the outgoing tuple, the current task no longer has to persist the outgoing tuple in DKVS (update pending entry... i guess...)
+                - this log persistance gets annoying across 1 MiB boundaries but whatever i think
+            - if autoscaling: this one should also continuously send to the next cell until ACK, but with different a definition of ACK
+            - normally: does nonautoscaling expect at-least-once delivery?  either way it's fine to just implement either way
+        - continuously
+            - if exactly once: listen for topology changes
+            - if autoscaling: cells must monitor the output of their drops and report their rate to the eye for autoscaling
+                - cannot aggregate to per-cell because each cell's drops are potentially responsible for multiple stages
+            - normally: listen for topology changes
+    2. drop
+        - on drop reception
+            - if exactly once: check if tuple is duplicate (logs).  if duplicate, drop and ACK.  otherwise, continue to process  
+            - if autoscaling: process it; autoscaling and exactly-once are mutually exclusive
+            - normally: process it
+        - on drop processing
+            - something something opx_exe stdin stdout something something boring
+        - after drop processing: give back to cell
+        - when a drop fails:
+            - it stops heartbeating and the cell detects it within 3s
+            - cell tells eye? and eye respawns it somewhere and communicates this to cells
+                - if no ack on drop, resend
+        - when a drop restarts:
+            - a drop is born with its id, which should be the id of the drops it's replacing
+            - there's nothing that stops us from respawning it on the same machine
+            - if exactly once: a drop should log replay itself (read `increasing_integer` from DKVS until not found), and ack once it's finished log replaying to signify that it can handle tuples now
+            - if autoscaling: tldr; dgaf. no log replay necessary since exactly-once is not enabled.  there is no worry of some task with id 4 has spawned and must know if any tasks of id 0, 1, 2, or 3 have handled some tuple T.  drops under autoscaling receive tuples, process them, make sure the next stage receives them, and move on.
+    3. eye
+        - monitor drop status and spawn necessary tasks
+        - if exactly-once: it implicitly tells cells when drops fail?  since they only fail manually (kill command), rather than sporadically on their own
+        - if autoscaling: monitor rates per stage and autoscale appropriately
 
 ### Unorganized comments
 3. so first - start all the nodes - we should do the thing where we make dkvs into a module i think - or we could just deploy dkvs on its own - and deploy the cells as their own thing - then the cells just have a set of active connections to dkvs - in this case - coordinator logic would be nice? but we dont have this so wtv - could slopfork to have but this would be annoying
@@ -279,13 +353,13 @@ fn parse_stages(n_stages: u8, ops: Vec<String>) -> Result<Vec<Stage>, clap::Erro
 
 9. also specifically spawn the source job on the machine that made the request (this could just be the return value of this job?)
 
+- there are unanswered questions around batching (optimization)    
+
 ## Miscellaneous 
-- refactor repl into own program
-    - i agree with this but it is not the first priority to me
 - audit trail
 
     this is nonsense
 
-    ashley; probably something we can care about at the end
+    ashley; probably something we can care about at the end (or llm!!!!!!)
 
 ## Part 2 - Performance comparison
