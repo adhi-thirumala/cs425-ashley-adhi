@@ -66,4 +66,7 @@ async fn main() -> anyhow::Result<()> {
     machine_channels,
   };
   dshared::repl::repl("drainstorm eye> ", eye).await
+  // select against this and the drainstorm server - other than that - if we impl all of those
+  // and the drainstorm cli command - we should be fine - doesnt require us to do anything else
+  // since we know the grpc function stubs
 }

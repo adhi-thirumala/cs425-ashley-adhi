@@ -74,7 +74,10 @@ impl Handler for DrainstormEye {
         input_rate,
         lw,
         hw,
-      } => todo!(),
+      } => {
+        let stages = parse_stages(n_stages, ops)?;
+        todo!()
+      }
       Commands::ListTasks => todo!(),
       Commands::KillTask { vm_id, pid } => todo!(),
       Commands::DumpLog {

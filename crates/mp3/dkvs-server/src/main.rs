@@ -14,7 +14,7 @@ use dkvs_client::{
   Client, Consistency, Options, new_ring,
   repl::{Alive, ClientHandler},
 };
-use dshared::{Machine, init_logging};
+use dshared::{Machine, handle_result, init_logging};
 use local_ip_address::local_ip;
 use std::{
   net::{Ipv4Addr, SocketAddr, SocketAddrV4},
@@ -24,16 +24,6 @@ use std::{
 };
 use tokio::{select, sync::mpsc};
 use tonic::transport::Server;
-
-macro_rules! handle_result {
-  ($res: expr) => {
-    match $res {
-      Ok(Ok(_)) => (),
-      Ok(Err(e)) => tracing::error!("{e}"),
-      Err(e) => tracing::error!("{e}"),
-    }
-  };
-}
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]

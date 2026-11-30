@@ -25,6 +25,17 @@ macro_rules! runtime {
      }
  }}
 
+#[macro_export]
+macro_rules! handle_result {
+  ($res: expr) => {
+    match $res {
+      Ok(Ok(_)) => (),
+      Ok(Err(e)) => tracing::error!("{e}"),
+      Err(e) => tracing::error!("{e}"),
+    }
+  };
+}
+
 /// 100Mb for now
 pub const MAX_MESSAGE_SIZE: usize = 100 * 1024 * 1024;
 
