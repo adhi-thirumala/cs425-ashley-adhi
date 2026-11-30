@@ -1,24 +1,22 @@
-use crate::{
-  db::Store,
-  query::put,
-  types::{
-    Config, Consistency, Ring,
-    kv::{
-      GetRequest, GetResponse, Mode, ModeRequest, ModeResponse, MultiPutRequest, MultiPutResponse,
-      PutRequest, PutResponse, dkv_service_server::DkvService,
-    },
+use crate::{db::Store, kv::dkv_service_server::DkvService};
+use dgroup_member::MembershipListCommand;
+use dkvs_client::{
+  Client,
+  kv::{
+    GetRequest, GetResponse, ModeRequest, ModeResponse, MultiPutRequest, MultiPutResponse,
+    PutRequest, PutResponse,
   },
 };
-use dgroup_member::MembershipListCommand;
 use tokio::{
   join,
   sync::{mpsc::Sender, oneshot},
 };
 
+pub use crate::kv::dkv_service_server::DkvServiceServer;
+
 pub struct DkvServer {
   pub store: Store,
-  pub config: Config,
-  pub ring: Ring,
+  pub client: Client,
   pub membership_list: Sender<MembershipListCommand>,
 }
 
@@ -77,18 +75,18 @@ impl DkvService for DkvServer {
       .map_err(|e| {
         tonic::Status::internal(format!("failed to get membership list with error {}", e))
       })?;
-    let request = request.into_inner();
-    put(
-      request.key,
-      rand::random_iter::<u8>().take(1024).collect(),
-      &self.config,
-      &receiver.await.map_err(|e| {
-        tonic::Status::internal(format!("failed to get membership list with error {}", e))
-      })?,
-      &self.ring,
-    )
-    .await
-    .map_err(|e| tonic::Status::internal(e.to_string()))?;
+    let alive = receiver.await.map_err(|e| {
+      tonic::Status::internal(format!("failed to get membership list with error {}", e))
+    })?;
+    self
+      .client
+      .put(
+        request.into_inner().key,
+        rand::random_iter::<u8>().take(1024).collect(),
+        &alive,
+      )
+      .await
+      .map_err(|e| tonic::Status::internal(e.to_string()))?;
     Ok(MultiPutResponse { ack: true }.into())
   }
 
@@ -96,20 +94,9 @@ impl DkvService for DkvServer {
     &self,
     request: tonic::Request<ModeRequest>,
   ) -> Result<tonic::Response<ModeResponse>, tonic::Status> {
-    {
-      let mut consistency = self
-        .config
-        .consistency
-        .write()
-        .map_err(|e| tonic::Status::internal(e.to_string()))?;
-      *consistency = match request.into_inner().mode() {
-        Mode::Unspecified => panic!("if we are stupid enough to do this crash everything"),
-        Mode::Strong => Consistency::Strong,
-        Mode::Eventual => Consistency::Eventual { read_repair: false },
-        Mode::EventualRr => Consistency::Eventual { read_repair: true },
-      };
-    } // need to force drop here otherwise its holding an rw lock across await boundary which makes
-    // future not send  - tokio futures must be send and sync
+    self
+      .client
+      .set_consistency(request.into_inner().mode().into());
     self
       .store
       .clear()

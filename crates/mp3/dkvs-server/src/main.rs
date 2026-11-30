@@ -5,18 +5,18 @@ use dgroup_member::types::Member;
 use dgroup_member::{
   MembershipList, MembershipServer, MembershipServiceServer, SusList, constants::BUF_SIZE, gossip,
 };
-use dshared::{Machine, init_logging};
-use local_ip_address::local_ip;
 use dkvs::{
   db::Store,
   repl::Dkvs,
-  server::DkvServer,
-  types::{Config, Consistency, kv::dkv_service_server::DkvServiceServer, new_conn_map, new_ring},
+  server::{DkvServer, DkvServiceServer},
 };
+use dkvs_client::{Client, Consistency, Options, new_ring};
+use dshared::{Machine, init_logging};
+use local_ip_address::local_ip;
 use std::{
   net::{Ipv4Addr, SocketAddrV4},
   path::PathBuf,
-  sync::{Arc, RwLock, atomic::AtomicBool},
+  sync::{Arc, atomic::AtomicBool},
   time::Duration,
 };
 use tokio::{select, sync::mpsc};
@@ -63,19 +63,19 @@ async fn main() -> anyhow::Result<()> {
   init_logging(args.machine_num);
   let store = Store::new("dkvs.db").await;
   let (ring, number_map) = new_ring(&args.machines).await?;
-  let consistency = Arc::new(RwLock::new(Consistency::Strong));
-  let channels = Arc::new(new_conn_map(&ring)?);
-  let config = Config {
-    consistency: consistency.clone(),
-    replication: args.replication,
-    ip: local_ip()
-      .expect("trolled by lack of non loopback interface")
-      .to_string(),
-    port: args.port as u32,
-    r: args.r,
-    w: args.w,
-    channels,
-  };
+  let client = Client::new(
+    ring,
+    Options {
+      replication: args.replication,
+      r: args.r,
+      w: args.w,
+      consistency: Consistency::Strong,
+      ip: local_ip()
+        .expect("trolled by lack of non loopback interface")
+        .to_string(),
+      port: args.port as u32,
+    },
+  )?;
   let introducer: Machine = toml::from_str(&tokio::fs::read_to_string(args.introducer).await?)?;
   let (tx, rx) = mpsc::channel(BUF_SIZE);
   let suspicion_enabled = Arc::new(AtomicBool::new(false));
@@ -87,8 +87,7 @@ async fn main() -> anyhow::Result<()> {
   let repl = dshared::repl::repl(
     "dkvs> ",
     Dkvs {
-      config: config.clone(),
-      ring: ring.clone(),
+      client: client.clone(),
       membership_sender: tx.clone(),
       store: store.clone(),
       number_map,
@@ -111,9 +110,8 @@ async fn main() -> anyhow::Result<()> {
       drop_rate.clone(),
     )))
     .add_service(DkvServiceServer::new(DkvServer {
-      store: store,
-      config: config,
-      ring,
+      store,
+      client,
       membership_list: tx.clone(),
     }))
     .serve(std::net::SocketAddr::V4(SocketAddrV4::new(

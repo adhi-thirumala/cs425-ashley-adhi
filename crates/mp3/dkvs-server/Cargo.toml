@@ -7,25 +7,22 @@ edition = "2024"
 anyhow.workspace = true
 append-only-vec.workspace = true
 atomic_float.workspace = true
-arc-swap.workspace = true
 bytes.workspace = true
 clap.workspace = true
 dgroup-member.workspace = true
+dkvs-client.workspace = true
+dshared.workspace = true
 hickory-resolver.workspace = true
+local-ip-address.workspace = true
 prost.workspace = true
-prost-types.workspace = true
+rand.workspace = true
+rocksdb.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
+toml.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
 tracing.workspace = true
-dshared.workspace = true
-rand.workspace = true
-rustyline-async.workspace = true
-local-ip-address.workspace = true
-thiserror.workspace = true
-toml.workspace = true
-rocksdb.workspace = true
-xxhash-rust = { version = "0.8.19", features = ["xxh3"]}
 
 [build-dependencies]
 tonic-prost-build.workspace = true
@@ -33,4 +30,3 @@ tonic-prost-build.workspace = true
 [profile.release]
 lto = "fat"
 codegen-units = 1
-

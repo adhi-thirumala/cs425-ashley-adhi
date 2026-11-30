@@ -1,6 +1,4 @@
 use dgroup_member::types::Member;
-use hickory_resolver::net::NetError;
-use std::path::PathBuf;
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy)]
@@ -24,24 +22,6 @@ pub enum DKVSError {
     needed: usize,
     node_errors: Vec<NodeError>,
   },
-
-  #[error("io on {path}: {source}")]
-  Io {
-    path: PathBuf,
-    #[source]
-    source: std::io::Error,
-  },
-  #[error(transparent)]
-  Db(#[from] rocksdb::Error),
-
-  #[error("failed to query membership list with error {error}")]
-  MembershipError { error: String },
-  
-  #[error(transparent)]
-  Connect(#[from] crate::error::NodeError),
-
-  #[error(transparent)]
-  NetError(#[from] NetError),
 }
 
 #[derive(Error, Debug)]

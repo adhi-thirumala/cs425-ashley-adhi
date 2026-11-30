@@ -1,42 +1,25 @@
 //! Benchmark client for the MP3 report measurements (LLM-written test harness, not part of DKVS).
 //!
-//! Reuses the DKVS coordinator code (`query::get` / `query::put`) unchanged, so every operation
+//! Reuses the DKVS coordinator (`dkvs_client::Client::get` / `put`) unchanged, so every operation
 //! runs the exact same ABD / quorum / read-repair path as a `get`/`put` typed into the REPL.
 //!
 //! Subcommands:
 //! - `makedb` : build every VM's preloaded `dkvs.db` locally, through `db::Store`
 //! - `run`    : one closed-loop client (one outstanding op), prints one JSON line of stats
-#![allow(dead_code)]
-
-#[path = "../constants.rs"]
-mod constants;
-#[path = "../db.rs"]
-mod db;
-#[path = "../error.rs"]
-mod error;
-#[path = "../query.rs"]
-mod query;
-#[path = "../repl.rs"]
-mod repl;
-#[path = "../types.rs"]
-mod types;
 
 use std::{
   collections::HashMap,
-  net::SocketAddr,
   path::PathBuf,
-  sync::{Arc, RwLock},
   time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use bytes::Bytes;
 use clap::{Parser, Subcommand, ValueEnum};
 use dgroup_member::types::Member;
+use dkvs::db;
+use dkvs_client::{Client, Consistency, Options, Ring, error::Op, kv, new_ring};
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use tokio::task::JoinSet;
-use tonic::transport::Channel;
-
-use crate::types::{Config, Consistency, Ring, kv, new_ring};
 
 #[derive(Clone, Copy, ValueEnum, Debug)]
 enum ModeArg {
@@ -116,25 +99,19 @@ enum Cmd {
   },
 }
 
-type Channels = Arc<HashMap<SocketAddr, kv::dkv_service_client::DkvServiceClient<Channel>>>;
-
-/// The gRPC channel map benchmark clients use: the same `types::new_conn_map` that `main.rs`
-/// uses for `Config::channels`, so measured operations take the same connection path as the REPL.
-fn ring_channels(ring: &Ring) -> anyhow::Result<Channels> {
-  Ok(Arc::new(types::new_conn_map(ring)?))
-}
-
-fn config(consistency: Consistency, r: usize, w: usize, channels: Channels) -> Config {
-  Config {
-    consistency: Arc::new(RwLock::new(consistency)),
-    replication: 5,
-    // only used as the writer id in version tags
-    ip: local_ip_address::local_ip().unwrap().to_string(),
-    port: 0,
-    r,
-    w,
-    channels,
-  }
+fn client(ring: Ring, consistency: Consistency, r: usize, w: usize) -> anyhow::Result<Client> {
+  Ok(Client::new(
+    ring,
+    Options {
+      replication: 5,
+      r,
+      w,
+      consistency,
+      // only used as the writer id in version tags
+      ip: local_ip_address::local_ip().unwrap().to_string(),
+      port: 0,
+    },
+  )?)
 }
 
 fn key(i: u64) -> String {
@@ -148,19 +125,25 @@ fn now_ms() -> u64 {
     .as_millis() as u64
 }
 
-async fn makedb(ring: Ring, nums: HashMap<u16, Member>, out: PathBuf, keys: u64, value_size: usize) -> anyhow::Result<()> {
-  // the ring decides placement exactly as the coordinator does (get_replicas with no alive filter)
-  // placement only (no RPCs), so no channels are needed
-  let cfg = config(Consistency::Strong, 1, 1, Arc::new(HashMap::new()));
+async fn makedb(
+  ring: Ring,
+  nums: HashMap<u16, Member>,
+  out: PathBuf,
+  keys: u64,
+  value_size: usize,
+) -> anyhow::Result<()> {
+  // the ring decides placement exactly as the coordinator does (replicas with no alive filter)
+  // placement only: channels connect lazily, so no RPCs happen
+  let client = client(ring, Consistency::Strong, 1, 1)?;
   let mut tasks = JoinSet::new();
   for (num, me) in nums {
-    let (ring, cfg, dir) = (ring.clone(), cfg.clone(), out.join(format!("vm{num}")));
+    let (client, dir) = (client.clone(), out.join(format!("vm{num}")));
     tasks.spawn(async move {
       tokio::fs::create_dir_all(&dir).await?;
       let store = db::Store::new(dir.join("dkvs.db").to_str().unwrap()).await;
       let mut stored = 0u64;
       for i in 0..keys {
-        let (replicas, _) = query::get_replicas(&key(i), &cfg, &ring, &vec![], error::Op::Write, false)?;
+        let (replicas, _) = client.replicas(&key(i), None, Op::Write)?;
         if !replicas.iter().any(|m| m.ip == me.ip && m.port == me.port) {
           continue;
         }
@@ -168,7 +151,12 @@ async fn makedb(ring: Ring, nums: HashMap<u16, Member>, out: PathBuf, keys: u64,
         let mut v = vec![0u8; value_size];
         rng.fill(&mut v[..]);
         // same tag on every replica; timestamp 1 is older than any later strong or eventual write
-        let entry = kv::Entry { value: Bytes::from(v), timestamp: 1, addr: "preload".into(), port: 0 };
+        let entry = kv::Entry {
+          value: Bytes::from(v),
+          timestamp: 1,
+          addr: "preload".into(),
+          port: 0,
+        };
         store.put(&key(i), &entry).await?;
         stored += 1;
       }
@@ -180,7 +168,11 @@ async fn makedb(ring: Ring, nums: HashMap<u16, Member>, out: PathBuf, keys: u64,
   while let Some(r) = tasks.join_next().await {
     total += r??;
   }
-  anyhow::ensure!(total == keys * 5, "expected {} replica copies, wrote {total}", keys * 5);
+  anyhow::ensure!(
+    total == keys * 5,
+    "expected {} replica copies, wrote {total}",
+    keys * 5
+  );
   Ok(())
 }
 
@@ -198,15 +190,16 @@ async fn run(
   start_at: u64,
   value_size: usize,
 ) -> anyhow::Result<()> {
-  let cfg = config(mode.consistency(), r, w, ring_channels(&ring)?);
   let members: Vec<Member> = ring.values().copied().collect();
+  let client = client(ring, mode.consistency(), r, w)?;
   let mut rng = StdRng::seed_from_u64(seed);
 
   let wait = start_at.saturating_sub(now_ms());
   tokio::time::sleep(Duration::from_millis(wait)).await;
 
   let end = Instant::now() + Duration::from_secs(duration);
-  let (mut ok_get, mut ok_put, mut err_get, mut err_put, mut not_found) = (0u64, 0u64, 0u64, 0u64, 0u64);
+  let (mut ok_get, mut ok_put, mut err_get, mut err_put, mut not_found) =
+    (0u64, 0u64, 0u64, 0u64, 0u64);
   let (mut lat_sum_us, mut lat_sq_sum_us) = (0f64, 0f64);
   let (mut get_lat_us, mut put_lat_us) = (0f64, 0f64);
   let mut seq = 0u64;
@@ -225,7 +218,7 @@ async fn run(
     let is_get = rng.random_bool(0.5);
     let started = Instant::now();
     let ok = if is_get {
-      match query::get(key(k), &cfg, &members, &ring).await {
+      match client.get(key(k), &members).await {
         Ok(v) => {
           if v.is_none() {
             not_found += 1;
@@ -241,9 +234,7 @@ async fn run(
       v[..4].copy_from_slice(&client_id.to_le_bytes());
       v[4..12].copy_from_slice(&seq.to_le_bytes());
       seq += 1;
-      query::put(key(k), Bytes::from(v), &cfg, &members, &ring)
-        .await
-        .is_ok()
+      client.put(key(k), Bytes::from(v), &members).await.is_ok()
     };
     let us = started.elapsed().as_secs_f64() * 1e6;
     match (is_get, ok) {
@@ -280,8 +271,14 @@ async fn probe(nums: HashMap<u16, Member>, target: u16, iters: usize) -> anyhow:
     addr: "probe".into(),
     port: 0,
   };
-  let get = |k: &str| kv::GetRequest { key: k.into(), value: true };
-  let put = || kv::PutRequest { key: "probe-key".into(), entry: Some(entry.clone()) };
+  let get = |k: &str| kv::GetRequest {
+    key: k.into(),
+    value: true,
+  };
+  let put = || kv::PutRequest {
+    key: "probe-key".into(),
+    entry: Some(entry.clone()),
+  };
   let mut samples: Vec<(&str, Vec<f64>)> = Vec::new();
   macro_rules! time {
     ($name:expr, $body:expr) => {{
@@ -294,14 +291,23 @@ async fn probe(nums: HashMap<u16, Member>, target: u16, iters: usize) -> anyhow:
       samples.push(($name, v));
     }};
   }
-  // an empty channel map forces `connect` down its fresh-connection path
-  let fresh = config(Consistency::Strong, 1, 1, Arc::new(HashMap::new()));
-  time!("connect only", query::connect(member, &fresh).await?);
-  time!("get, fresh connection", query::connect(member, &fresh).await?.0.get(get("key1")).await?);
-  time!("put, fresh connection", query::connect(member, &fresh).await?.0.put(put()).await?);
-  let mut client = query::connect(member, &fresh).await?.0;
+  // an empty ring leaves the channel map empty, forcing `connect` down its fresh-connection path
+  let fresh = client(Ring::new(), Consistency::Strong, 1, 1)?;
+  time!("connect only", fresh.connect(member).await?);
+  time!(
+    "get, fresh connection",
+    fresh.connect(member).await?.get(get("key1")).await?
+  );
+  time!(
+    "put, fresh connection",
+    fresh.connect(member).await?.put(put()).await?
+  );
+  let mut client = fresh.connect(member).await?;
   time!("get, reused connection", client.get(get("key1")).await?);
-  time!("get missing key, reused", client.get(get("no-such-key")).await?);
+  time!(
+    "get missing key, reused",
+    client.get(get("no-such-key")).await?
+  );
   time!("put, reused connection", client.put(put()).await?);
   for (name, mut v) in samples {
     v.sort_by(f64::total_cmp);
@@ -319,9 +325,17 @@ async fn probe(nums: HashMap<u16, Member>, target: u16, iters: usize) -> anyhow:
 async fn main() -> anyhow::Result<()> {
   let args = Args::parse();
   let (ring, nums) = new_ring(&args.machines).await?;
-  anyhow::ensure!(ring.len() == 10, "expected 10 ring members, got {}", ring.len());
+  anyhow::ensure!(
+    ring.len() == 10,
+    "expected 10 ring members, got {}",
+    ring.len()
+  );
   match args.cmd {
-    Cmd::Makedb { out, keys, value_size } => makedb(ring, nums, out, keys, value_size).await,
+    Cmd::Makedb {
+      out,
+      keys,
+      value_size,
+    } => makedb(ring, nums, out, keys, value_size).await,
     Cmd::Probe { target, iters } => probe(nums, target, iters).await,
     Cmd::Run {
       mode,

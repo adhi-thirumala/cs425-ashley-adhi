@@ -1,0 +1,21 @@
+[package]
+name = "dkvs-client"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+dgroup-member.workspace = true
+dshared.workspace = true
+hickory-resolver.workspace = true
+prost.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tonic.workspace = true
+tonic-prost.workspace = true
+tracing.workspace = true
+xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+
+[build-dependencies]
+tonic-prost-build.workspace = true

@@ -1,6 +1,6 @@
 use crate::error::Result;
-use crate::types::{Entry, kv::GetResponse};
 use bytes::Bytes;
+use dkvs_client::{Entry, kv::GetResponse};
 use rocksdb::{DB, IteratorMode, Options, WriteBatch};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
@@ -110,7 +110,11 @@ impl Store {
       Some(bytes) => {
         let (timestamp, addr, port, val) = decode(&bytes);
         Some(Entry {
-          value: if value { Bytes::from(val) } else { Bytes::new() },
+          value: if value {
+            Bytes::from(val)
+          } else {
+            Bytes::new()
+          },
           timestamp,
           addr,
           port,
