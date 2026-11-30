@@ -1,13 +1,16 @@
-use std::path::PathBuf;
+use std::{collections::HashMap, path::PathBuf};
 
 use clap::{Subcommand, error::ErrorKind};
 use dkvs_client::repl::{ClientCommands, ClientHandler};
 use dshared::repl::Handler;
+use tonic::transport::Channel;
+
+use crate::types::cell_service_client::CellServiceClient;
 
 pub struct DrainstormEye {
   pub kv: ClientHandler,
   pub machine_num: u16,
-  pub machine_channels: HashMap<u64, 
+  pub machine_channels: HashMap<u64, CellServiceClient<Channel>>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -60,7 +63,27 @@ impl Handler for DrainstormEye {
   async fn handle(&self, cmd: Commands) -> anyhow::Result<String> {
     match cmd {
       Commands::Dkvs(cmd) => self.kv.handle(cmd).await,
-      cmd => anyhow::bail!("not implemented yet: {cmd:?}"),
+      Commands::RainStorm {
+        n_stages,
+        tasks_per_stage,
+        ops,
+        input_src_file,
+        dkvs_dest_file,
+        exactly_once,
+        autoscale_enabled,
+        input_rate,
+        lw,
+        hw,
+      } => todo!(),
+      Commands::ListTasks => todo!(),
+      Commands::KillTask { vm_id, pid } => todo!(),
+      Commands::DumpLog {
+        vm_id,
+        pid,
+        filename,
+      } => todo!(),
+      Commands::FinalStageOutput { dest_file } => todo!(),
+      Commands::TerminateRun => todo!(),
     }
   }
 }

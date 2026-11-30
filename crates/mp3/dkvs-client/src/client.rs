@@ -44,8 +44,8 @@ pub struct Options {
   pub r: usize,
   pub w: usize,
   pub consistency: Consistency,
-  pub ip: String,
-  pub port: u32,
+  /// writer id in version tags
+  pub addr: SocketAddr,
 }
 
 #[derive(Clone)]
@@ -56,8 +56,7 @@ pub struct Client {
   replication: usize,
   r: usize,
   w: usize,
-  ip: Arc<str>,
-  port: u32,
+  addr: SocketAddr,
 }
 
 fn endpoint(addr: SocketAddr) -> NodeResult<Endpoint> {
@@ -148,8 +147,7 @@ impl Client {
       replication: opts.replication,
       r: opts.r,
       w: opts.w,
-      ip: opts.ip.into(),
-      port: opts.port,
+      addr: opts.addr,
     })
   }
 
@@ -157,12 +155,8 @@ impl Client {
     &self.ring
   }
 
-  pub fn ip(&self) -> &str {
-    &self.ip
-  }
-
-  pub fn port(&self) -> u32 {
-    self.port
+  pub fn addr(&self) -> SocketAddr {
+    self.addr
   }
 
   pub fn consistency(&self) -> Consistency {
@@ -198,8 +192,8 @@ impl Client {
     let entry = Entry {
       value: v,
       timestamp,
-      addr: self.ip.to_string(),
-      port: self.port,
+      addr: self.addr.ip().to_string(),
+      port: self.addr.port().into(),
     };
     self.request_write(k, entry, alive).await
   }
@@ -219,9 +213,7 @@ impl Client {
       .take(self.replication)
       .filter(|member| {
         alive.is_none_or(|alive| {
-          alive
-            .iter()
-            .any(|a| a.ip == member.ip && a.port == member.port)
+          alive.iter().any(|a| a.addr == member.addr)
         })
       })
       .collect::<Vec<_>>();

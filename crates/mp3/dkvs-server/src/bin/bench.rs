@@ -9,6 +9,7 @@
 
 use std::{
   collections::HashMap,
+  net::SocketAddr,
   path::PathBuf,
   time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -108,8 +109,7 @@ fn client(ring: Ring, consistency: Consistency, r: usize, w: usize) -> anyhow::R
       w,
       consistency,
       // only used as the writer id in version tags
-      ip: local_ip_address::local_ip().unwrap().to_string(),
-      port: 0,
+      addr: SocketAddr::new(local_ip_address::local_ip().unwrap(), 0),
     },
   )?)
 }
@@ -143,7 +143,7 @@ async fn makedb(
       let mut stored = 0u64;
       for i in 0..keys {
         let (replicas, _) = client.replicas(&key(i), None, Op::Write)?;
-        if !replicas.iter().any(|m| m.ip == me.ip && m.port == me.port) {
+        if !replicas.iter().any(|m| m.addr == me.addr) {
           continue;
         }
         let mut rng = StdRng::seed_from_u64(i);

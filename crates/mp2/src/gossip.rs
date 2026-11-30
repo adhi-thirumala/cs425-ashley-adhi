@@ -1,18 +1,15 @@
 use std::error::Error;
-use std::net::IpAddr;
-use std::str::FromStr;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Duration;
 
 use crate::constants::{FAIL, GOSSIP, TIMEOUT};
-use crate::membership::MembershipListCommand;
+use crate::membership::{MembershipListCommand, Rpc, rpc};
 use crate::types::health::GossipRequest;
-use crate::types::health::membership_service_client::MembershipServiceClient;
 use crate::types::{Health, Member};
 use anyhow::{Context, Result, bail};
-use dshared::{MAX_MESSAGE_SIZE, Machine};
+use dshared::Machine;
 use tokio::task::JoinSet;
 use tokio::{
   select,
@@ -23,7 +20,6 @@ use tokio::{
   time::sleep,
 };
 use tonic::Status;
-use tonic::transport::Endpoint;
 use tracing::info;
 
 macro_rules! send {
@@ -87,10 +83,10 @@ pub async fn check_fail(
       let suspicion = suspicion_enabled.load(Relaxed);
       if suspicion {
         tx.send(MembershipListCommand::MarkSus { member, health }).await?;
-        info!("Node <{}, {}, {:?} marked as suspicious", member.ip, member.port, member.timestamp);
+        info!("Node <{}, {}, {:?} marked as suspicious", member.addr.ip(), member.addr.port(), member.timestamp);
       } else {
         tx.send(MembershipListCommand::MarkDead { member, health }).await?;
-        info!("Node <{}, {}, {:?} marked as failed", member.ip, member.port, member.timestamp);
+        info!("Node <{}, {}, {:?} marked as failed", member.addr.ip(), member.addr.port(), member.timestamp);
       }
         if TIMEOUT.is_zero() {
           let new_health = health_update.recv().await;
@@ -191,13 +187,8 @@ pub async fn gossip(
     if suspicion {
       for node in &list.nodes {
         let sus = node.sus();
-        let ip = match node
-          .addr
-          .clone()
-          .context("no address")
-          .and_then(IpAddr::try_from)
-        {
-          Ok(ip) => ip,
+        let addr = match node.socket_addr() {
+          Ok(addr) => addr,
           Err(e) => {
             tracing::error!("could not parse address with error: {}", e.to_string());
             continue;
@@ -207,18 +198,22 @@ pub async fn gossip(
         match sus {
           crate::types::health::Status::Unspecified => tracing::error!(
             "Gossiping node <{}, {}, {:?}> with unspecified status",
-            ip,
-            node.port,
+            addr.ip(),
+            addr.port(),
             node.time,
           ),
           crate::types::health::Status::Alive => {}
           crate::types::health::Status::Sus => info!(
             "Gossiping that node <{}, {}, {:?} is suspicious",
-            ip, node.port, node.time
+            addr.ip(),
+            addr.port(),
+            node.time
           ),
           crate::types::health::Status::Failed => info!(
             "Gossiping that node <{}, {}, {:?} has failed",
-            ip, node.port, node.time
+            addr.ip(),
+            addr.port(),
+            node.time
           ),
         }
       }
@@ -226,12 +221,9 @@ pub async fn gossip(
 
     let mut handles = targets
       .into_iter()
-      .map(|member| {
-        tracing::info!("sent gossip message to {}:{}", member.ip, member.port);
-        tell(
-          format!("http://{}:{}", member.ip, member.port),
-          list.clone(),
-        )
+      .map(|(member, rpc)| {
+        tracing::info!("sent gossip message to {}", member.addr);
+        tell(rpc, member.addr, list.clone())
       })
       .collect::<JoinSet<_>>();
 
@@ -250,7 +242,6 @@ async fn contact_introducer(tx: Sender<MembershipListCommand>, introducer: Machi
   let introducer_ip = dshared::dns::lookup(&introducer.hostname)
     .await
     .expect("we can look up the introducer ip");
-  let introducer_port = introducer.port;
   let (sender, receive) = oneshot::channel();
   if let Err(e) = tx
     .send(MembershipListCommand::AliveList {
@@ -262,39 +253,18 @@ async fn contact_introducer(tx: Sender<MembershipListCommand>, introducer: Machi
     tracing::error!("failed to send command with error: {}", e.to_string());
   };
   let me_list = receive.await.expect("we can get a list of just ourselves");
-  let _ = tell(
-    format!("http://{}:{}", introducer_ip, introducer_port),
-    me_list,
-  )
-  .await;
+  let addr = SocketAddr::new(introducer_ip, introducer.port);
+  let _ = tell(rpc(addr), addr, me_list).await;
 }
 
-async fn tell(uri: String, gossip_request: GossipRequest) -> anyhow::Result<()> {
-  let endpoint = Endpoint::from_str(&uri)?;
-  let mut connection = match endpoint
-    .connect_timeout(Duration::from_secs(5))
-    .connect()
-    .await
-  {
-    Ok(conn) => MembershipServiceClient::new(conn)
-      .max_decoding_message_size(MAX_MESSAGE_SIZE)
-      .max_encoding_message_size(MAX_MESSAGE_SIZE),
-    Err(e) => {
-      let mut source = e.source();
-      while let Some(src) = source {
-        tracing::error!("caused by {}", src);
-        source = src.source();
-      }
-      bail!("failed to make connection to {} with error {}", uri, e);
+async fn tell(mut rpc: Rpc, addr: SocketAddr, gossip_request: GossipRequest) -> Result<()> {
+  if let Err(e) = rpc.gossip(tonic::Request::new(gossip_request)).await {
+    let mut source = e.source();
+    while let Some(src) = source {
+      tracing::error!("caused by {}", src);
+      source = src.source();
     }
-  };
-
-  let _ = match connection.gossip(tonic::Request::new(gossip_request)).await {
-    Ok(val) => val.into_inner(),
-    Err(e) => {
-      bail!("failed to gossip to {} with error {}", uri, e)
-    }
-  };
-
+    bail!("failed to gossip to {addr} with error {e}");
+  }
   Ok(())
 }

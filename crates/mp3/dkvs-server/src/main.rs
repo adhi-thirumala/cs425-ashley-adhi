@@ -17,7 +17,7 @@ use dkvs_client::{
 use dshared::{Machine, init_logging};
 use local_ip_address::local_ip;
 use std::{
-  net::{Ipv4Addr, SocketAddrV4},
+  net::{Ipv4Addr, SocketAddr, SocketAddrV4},
   path::PathBuf,
   sync::{Arc, atomic::AtomicBool},
   time::Duration,
@@ -73,10 +73,10 @@ async fn main() -> anyhow::Result<()> {
       r: args.r,
       w: args.w,
       consistency: Consistency::Strong,
-      ip: local_ip()
-        .expect("trolled by lack of non loopback interface")
-        .to_string(),
-      port: args.port as u32,
+      addr: SocketAddr::new(
+        local_ip().expect("trolled by lack of non loopback interface"),
+        args.port,
+      ),
     },
   )?;
   let introducer: Machine = toml::from_str(&tokio::fs::read_to_string(args.introducer).await?)?;

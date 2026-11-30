@@ -1,6 +1,7 @@
 use dgroup_member::types::Member;
 use dshared::{dns::Dns, into_machines};
 use std::{
+  net::SocketAddr,
   collections::{BTreeMap, HashMap},
   hash::{Hash, Hasher},
   path::Path,
@@ -17,7 +18,11 @@ pub fn hash(k: &str) -> u64 {
 
 pub fn ring_id(member: &Member) -> u64 {
   let mut hasher = Xxh3::default();
-  member.hash(&mut hasher);
+  // field by field in the order the old `Member { ip, port, timestamp }` derive hashed them, so
+  // ring positions (and which VMs' dkvs.db hold which keys) don't move
+  member.addr.ip().hash(&mut hasher);
+  member.addr.port().hash(&mut hasher);
+  member.timestamp.hash(&mut hasher);
   hasher.finish()
 }
 
@@ -32,8 +37,7 @@ pub async fn new_ring(path: &Path) -> anyhow::Result<(Ring, HashMap<u16, Member>
         let ip = dns.lookup(&machine.hostname).await?;
         Ok::<_, anyhow::Error>((
           Member {
-            ip,
-            port: machine.port,
+            addr: SocketAddr::new(ip, machine.port),
             timestamp: SystemTime::UNIX_EPOCH,
           },
           machine.machine_number,

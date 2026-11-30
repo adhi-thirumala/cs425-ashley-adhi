@@ -12,7 +12,6 @@ clap.workspace = true
 dgroup-member.workspace = true
 dkvs-client.workspace = true
 dshared.workspace = true
-hickory-resolver.workspace = true
 local-ip-address.workspace = true
 prost.workspace = true
 rand.workspace = true

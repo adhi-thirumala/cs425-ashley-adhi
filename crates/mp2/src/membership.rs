@@ -3,25 +3,37 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::constants;
 use crate::gossip::check_fail;
 use crate::types::health::membership_service_client::MembershipServiceClient;
 use crate::types::health::{GossipRequest, Node};
 use crate::types::{Health, Member, Status, SusList, health};
-use anyhow::Context;
 use anyhow::{Result, anyhow, bail};
-use hyper_util::rt::TokioIo;
+use dshared::MAX_MESSAGE_SIZE;
 use prost_types::Timestamp;
 use rand::seq::IteratorRandom;
-use tokio::net::TcpStream;
 use tokio::sync::mpsc::{self, Sender};
 use tokio::sync::oneshot;
-use tokio::task::JoinSet;
 use tonic::transport::{Channel, Endpoint};
-use tower::service_fn;
 use tracing::info;
+
+pub(crate) type Rpc = MembershipServiceClient<Channel>;
+
+/// Lazy: dials on the first RPC and redials after a failure, so one channel serves an address for
+/// the life of the process.
+pub(crate) fn rpc(addr: SocketAddr) -> Rpc {
+  let channel = Endpoint::from_shared(format!("http://{addr}"))
+    .expect("a SocketAddr is a valid URI authority")
+    .connect_timeout(Duration::from_secs(5))
+    // bounds RPCs over a connection whose peer vanished without a RST
+    .timeout(Duration::from_secs(5))
+    .connect_lazy();
+  MembershipServiceClient::new(channel)
+    .max_decoding_message_size(MAX_MESSAGE_SIZE)
+    .max_encoding_message_size(MAX_MESSAGE_SIZE)
+}
 
 /// bespoke data structure nonsense
 pub struct MembershipList {
@@ -31,6 +43,8 @@ pub struct MembershipList {
   counter: u64,
   suspicion_enabled: Arc<AtomicBool>,
   suspects: Arc<SusList>,
+  /// keyed by address, not `Member`, so a rejoin reuses the channel; never pruned (one per address)
+  channels: HashMap<SocketAddr, Rpc>,
 }
 
 pub enum MembershipListCommand {
@@ -49,7 +63,7 @@ pub enum MembershipListCommand {
     health: Health,
     success: oneshot::Sender<bool>,
   },
-  Targets(oneshot::Sender<Vec<Member>>),
+  Targets(oneshot::Sender<Vec<(Member, Rpc)>>),
   AliveList {
     sender: oneshot::Sender<GossipRequest>,
     increment: bool,
@@ -58,7 +72,7 @@ pub enum MembershipListCommand {
     sender: oneshot::Sender<Vec<Member>>,
   },
   List(oneshot::Sender<GossipRequest>),
-  ConfigList(oneshot::Sender<Vec<MembershipServiceClient<Channel>>>),
+  ConfigList(oneshot::Sender<Vec<Rpc>>),
   Increment,
   Switch(bool),
 }
@@ -72,6 +86,7 @@ impl MembershipList {
       counter: 0,
       suspicion_enabled,
       suspects,
+      channels: HashMap::new(),
     }
   }
 
@@ -118,7 +133,7 @@ impl MembershipList {
             .map_err(|_| anyhow!("failed to send back to request caller"))?
         }
         MembershipListCommand::ConfigList(sender) => sender
-          .send(self.config_targets().await)
+          .send(self.config_targets())
           .map_err(|_| anyhow!("failed to send back to request caller"))?,
         MembershipListCommand::Increment => self.increment(),
         MembershipListCommand::Switch(suspicion_enabled) => self.switch(suspicion_enabled).await?,
@@ -140,24 +155,14 @@ impl MembershipList {
   ) -> Result<()> {
     for node in incoming.nodes {
       let sus = node.sus();
-      let addr = node.addr;
-      let ip = addr
-        .context("not v4 or v6")?
-        .try_into()
-        .map_err(|_| anyhow!("failed to convert into ip"))?;
-
-      let port: u16 = node.port.try_into().map_err(|_| anyhow!("too big port"))?;
+      let addr = node.socket_addr()?;
       let timestamp = match node.time {
         Some(t) => t
           .try_into()
           .map_err(|_| anyhow!("could not convert node timestamp"))?,
         None => bail!("node is missing timestamp"),
       };
-      let member = Member {
-        ip,
-        port,
-        timestamp,
-      };
+      let member = Member { addr, timestamp };
       if member == self.me {
         continue;
       }
@@ -172,7 +177,9 @@ impl MembershipList {
           };
           info!(
             "Node <{}, {}, {:?}> has joined",
-            member.ip, member.port, member.timestamp
+            member.addr.ip(),
+            member.addr.port(),
+            member.timestamp
           );
           if health.sus == Status::Suspicious {
             self.suspects.list.push((member, SystemTime::now()));
@@ -218,19 +225,19 @@ impl MembershipList {
       .filter(|val| val.1.sus == Status::Alive)
       .map(|val| Node {
         time: Some(Timestamp::from(val.0.timestamp)),
-        port: val.0.port.into(),
+        port: val.0.addr.port().into(),
         sus: health::Status::from(val.1.sus).into(),
         counter: val.1.counter,
-        addr: Some(val.0.ip.into()),
+        addr: Some(val.0.addr.ip().into()),
       })
       .collect::<Vec<_>>();
     //push self
     nodes.push(Node {
       time: Some(Timestamp::from(self.me.timestamp)),
-      port: self.me.port.into(),
+      port: self.me.addr.port().into(),
       sus: health::Status::Alive.into(),
       counter: self.counter,
-      addr: Some(self.me.ip.into()),
+      addr: Some(self.me.addr.ip().into()),
     });
     GossipRequest { nodes }
   }
@@ -255,61 +262,45 @@ impl MembershipList {
       .filter(|val| val.1.sus != Status::Failed)
       .map(|val| Node {
         time: Some(Timestamp::from(val.0.timestamp)),
-        port: val.0.port.into(),
+        port: val.0.addr.port().into(),
         sus: health::Status::from(val.1.sus).into(),
         counter: val.1.counter,
-        addr: Some(val.0.ip.into()),
+        addr: Some(val.0.addr.ip().into()),
       })
       .collect::<Vec<_>>();
     //push self
     nodes.push(Node {
       time: Some(Timestamp::from(self.me.timestamp)),
-      port: self.me.port.into(),
+      port: self.me.addr.port().into(),
       sus: health::Status::Alive.into(),
       counter: self.counter,
-      addr: Some(self.me.ip.into()),
+      addr: Some(self.me.addr.ip().into()),
     });
     GossipRequest { nodes }
   }
 
-  fn get_targets(&self) -> Vec<Member> {
+  fn get_targets(&self) -> Vec<(Member, Rpc)> {
     self
       .arr
       .iter()
       .filter(|entry| entry.1.sus == Status::Alive)
-      .map(|entry| entry.0)
       .sample(&mut rand::rng(), constants::FANOUT)
+      .into_iter()
+      .map(|entry| (entry.0, self.channel(entry.0)))
+      .collect()
   }
 
-  async fn config_targets(&self) -> Vec<MembershipServiceClient<Channel>> {
-    let mut set = self
+  fn config_targets(&self) -> Vec<Rpc> {
+    self
       .arr
       .iter()
       .filter(|item| item.1.sus == Status::Alive)
-      .map(|item| {
-        let addr = SocketAddr::new(item.0.ip, item.0.port);
+      .map(|item| self.channel(item.0))
+      .collect()
+  }
 
-        async move {
-          Ok::<_, tonic::transport::Error>(MembershipServiceClient::new(
-            Endpoint::from_static("http://csl.ing")
-              .connect_with_connector(service_fn(move |_| async move {
-                let stream = TcpStream::connect(addr).await?;
-                Ok::<_, std::io::Error>(TokioIo::new(stream))
-              }))
-              .await?,
-          ))
-        }
-      })
-      .collect::<JoinSet<_>>();
-    let mut conns = Vec::new();
-    while let Some(conn) = set.join_next().await {
-      match conn {
-        Ok(Ok(conn)) => conns.push(conn),
-        Ok(Err(e)) => tracing::error!("connection fail {}", e.to_string()),
-        Err(e) => tracing::error!("join error??: {}", e.to_string()),
-      }
-    }
-    conns
+  fn channel(&self, member: Member) -> Rpc {
+    self.channels[&member.addr].clone()
   }
 
   fn increment(&mut self) {
@@ -354,6 +345,8 @@ impl MembershipList {
     sender: mpsc::Sender<MembershipListCommand>,
   ) {
     self.map.insert(member, self.arr.len());
+    let addr = member.addr;
+    self.channels.entry(addr).or_insert_with(|| rpc(addr));
     let (tx, rx) = mpsc::channel(4);
     let sender = sender.clone();
     let suspicion_enabled_clone = self.suspicion_enabled.clone();
@@ -378,7 +371,9 @@ impl MembershipList {
       self.map.remove(&member);
       info!(
         "Node <{}, {}, {:?} has been deleted",
-        member.ip, member.port, member.timestamp
+        member.addr.ip(),
+        member.addr.port(),
+        member.timestamp
       );
       return true;
     }

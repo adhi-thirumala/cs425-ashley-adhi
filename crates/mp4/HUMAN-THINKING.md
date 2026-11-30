@@ -103,7 +103,7 @@ i think the spec's description of ACKing tuples sounds fine enough
 #### LOG REPLAY
 "each stage must track which tuples it has processed and *which tuples have been processed by the next stage*"
 - this is the buffer of tuples which have been processed but not ack'd by the next stage
-- what is a good way to store this? ` <<TASK_ID>#PENDING#<increasing_integer>, CSV_OF_TUPLES>`, where `increasing_integer` is if the buffer is > 1 MiB?
+- what is a good way to store this? ` <<TASK_ID>#PENDING#<increasing_integer>, CSV_OF_TUPLES>`, where `increasing_integer` is if the buffer is > 1 MiB - start at 0 and keep going until we get a not found error
 - it is also possible that a restarted task, via some extremely delayed message, receives a tuple that has been processed by itself and the next stage.  thus, a drop must also maintain a `<<TASK_ID>#SEEN#<increasing_integer>, <line numbers>>`
 - both of these must be continuously updated?
     - on each tuple processing, the task updates the kv with the new v?

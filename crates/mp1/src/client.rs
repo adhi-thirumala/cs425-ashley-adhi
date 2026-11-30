@@ -6,6 +6,7 @@ use dshared::{MAX_MESSAGE_SIZE, Machine, dns::Dns, into_machines};
 use std::sync::Arc;
 use std::{
   error::Error,
+  net::SocketAddr,
   io::{Stdout, Write, stdout},
   path::PathBuf,
   time::Duration,
@@ -86,7 +87,7 @@ async fn process(
 ) -> anyhow::Result<Summary> {
   let ip = dns.lookup(&machine.hostname).await?;
 
-  let uri = format!("http://{}:{}", ip.to_string(), machine.port);
+  let uri = format!("http://{}", SocketAddr::new(ip, machine.port));
   tracing::debug!("trying to connect to {}", uri);
 
   let mut connection = match Endpoint::from_shared(uri)?
