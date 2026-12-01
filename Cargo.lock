@@ -643,7 +643,14 @@ dependencies = [
 name = "drainstorm-cell"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "dkvs-client",
+ "drainstorm-proto",
+ "prost",
+ "prost-types",
+ "tokio",
+ "tonic",
+ "tonic-prost",
 ]
 
 [[package]]
@@ -661,6 +668,7 @@ dependencies = [
  "clap",
  "dgroup-member",
  "dkvs-client",
+ "drainstorm-proto",
  "dshared",
  "local-ip-address",
  "prost",
@@ -672,8 +680,18 @@ dependencies = [
  "toml",
  "tonic",
  "tonic-prost",
- "tonic-prost-build",
  "tracing",
+]
+
+[[package]]
+name = "drainstorm-proto"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "prost-types",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
 ]
 
 [[package]]

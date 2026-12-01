@@ -11,6 +11,7 @@ bytes.workspace = true
 clap.workspace = true
 dgroup-member.workspace = true
 dkvs-client.workspace = true
+drainstorm-proto.workspace = true
 dshared.workspace = true
 local-ip-address.workspace = true
 prost.workspace = true
@@ -23,6 +24,3 @@ toml.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
 tracing.workspace = true
-
-[build-dependencies]
-tonic-prost-build.workspace = true

@@ -1,1 +1,1 @@
-tonic::include_proto!("drainstorm.v1");
+pub use drainstorm_proto::*;
