@@ -643,7 +643,14 @@ dependencies = [
 name = "drainstorm-cell"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "dkvs-client",
+ "drainstorm-shared",
+ "prost",
+ "prost-types",
+ "tokio",
+ "tonic",
+ "tonic-prost",
 ]
 
 [[package]]
