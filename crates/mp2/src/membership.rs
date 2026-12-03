@@ -24,8 +24,10 @@ pub(crate) type Rpc = MembershipServiceClient<Channel>;
 /// Lazy: dials on the first RPC and redials after a failure, so one channel serves an address for
 /// the life of the process.
 pub(crate) fn rpc(addr: SocketAddr) -> Rpc {
-  let channel = Endpoint::from_shared(format!("http://{addr}"))
-    .expect("a SocketAddr is a valid URI authority")
+  let channel = dshared::grpc::keepalive(
+    Endpoint::from_shared(format!("http://{addr}"))
+      .expect("a SocketAddr is a valid URI authority"),
+  )
     .connect_timeout(Duration::from_secs(5))
     // bounds RPCs over a connection whose peer vanished without a RST
     .timeout(Duration::from_secs(5))

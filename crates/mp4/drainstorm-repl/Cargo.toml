@@ -1,0 +1,15 @@
+[package]
+name = "drainstorm-repl"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dkvs-client.workspace = true
+drainstorm-shared.workspace = true
+dshared.workspace = true
+local-ip-address.workspace = true
+shlex.workspace = true
+tokio.workspace = true
+tonic.workspace = true

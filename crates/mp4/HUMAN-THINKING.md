@@ -113,6 +113,7 @@ i think the spec's description of ACKing tuples sounds fine enough
 - prefix these with something that distinguishes entries per job
 
 #### ????
+
 i don't immediately know why they say this: "You can also use `op_args` to pass in a boolean flag that indicates if this is a stateful operator."
 - don't tell me they are implying "oh this is a stateful operator we know it won't fail in our demo so actually we don't need to persist it to the dkvs!!"
 - surely we can write a rust exe that can handle aggregation all on its own, without the drop needing to do anything meaningful

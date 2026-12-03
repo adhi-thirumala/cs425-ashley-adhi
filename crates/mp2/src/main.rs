@@ -15,7 +15,6 @@ use tokio::{
   select,
   sync::mpsc::{self},
 };
-use tonic::transport::Server;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -59,9 +58,9 @@ async fn main() -> anyhow::Result<()> {
 
   select! {
     // starting grpc server
-    _ = tokio::spawn(Server::builder()
+    _ = tokio::spawn(dshared::grpc::server()
       .add_service(MembershipServiceServer::new(node_service.clone()))
-      .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), args.port)))) => {
+      .serve(V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, args.port)))) => {
           tracing::info!("process exited because server ended")
     }
     // starting gossip task
