@@ -2,6 +2,7 @@ use std::{
   path::Path,
   sync::{Arc, Mutex},
 };
+use drainstorm_drop::socket_path;
 
 use arc_swap::ArcSwap;
 use drainstorm_shared::{
@@ -63,10 +64,6 @@ impl DCellServer {
   }
 }
 
-fn socket_path(id: &Uuid) -> String {
-  format!("/tmp/drainstorm_drop_{id}.sock")
-}
-
 async fn teardown_drop(id: &Uuid, mut info: DropInfo) -> std::io::Result<()> {
   info.server.abort();
   let _ = info.server.await;
@@ -122,9 +119,10 @@ async fn create_drop(
   );
 
   // tuples sent before the drop connects just wait in the channel
-  // actually run client with exe, mode, and id as args
+  // argv contract: drainstorm_drop::run
   let mut child = match Command::new(&stage.exe)
     .args([mode.to_string(), id.to_string()])
+    .args(&stage.args)
     .spawn()
   {
     Ok(child) => child,

@@ -673,12 +673,15 @@ dependencies = [
  "anyhow",
  "dkvs-client",
  "drainstorm-shared",
+ "hyper-util",
  "prost",
  "prost-types",
  "tokio",
  "tokio-stream",
  "tonic",
  "tonic-prost",
+ "tower",
+ "uuid",
 ]
 
 [[package]]
