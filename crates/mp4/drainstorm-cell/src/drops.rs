@@ -1,11 +1,9 @@
 use std::collections::HashMap;
 
-use drainstorm_shared::ToDrop;
-use tokio::{process::Child, sync::mpsc, task::JoinHandle};
-use tonic::Status;
+use tokio::{process::Child, task::JoinHandle};
 use uuid::Uuid;
 
-pub type DropSender = mpsc::Sender<Result<ToDrop, Status>>;
+use crate::types::DropSender;
 
 pub struct DropInfo {
   pub server: JoinHandle<Result<(), tonic::transport::Error>>,

@@ -6,6 +6,7 @@ use std::{
 use arc_swap::ArcSwap;
 use drainstorm_shared::{
   Ack, AckStatus, DropId, DropSpec, DropStarted, ProcessRequest, Stage, ToDrop, Topology,
+  cell_service_client::CellServiceClient,
   cell_service_server::CellService,
   drop_service_server::DropServiceServer,
   mode::Mode,
@@ -21,18 +22,28 @@ use tokio_stream::{
   StreamExt,
   wrappers::{ReceiverStream, UnixListenerStream},
 };
-use tonic::{Request, Response, Status, Streaming, transport::Server};
+use tonic::{
+  Request, Response, Status, Streaming,
+  transport::Server,
+};
 use uuid::Uuid;
 
 use crate::{
-  drop_server::{DDropServer, Forward, ForwardSender, PendingAcks},
+  drop_server::DDropServer,
   drops::{DropInfo, Drops},
+  forwarder::forwarder,
   topology::Topo,
+  types::{CellInfo, Cells, Forward, ForwardSender, PendingAcks},
 };
 
-pub struct CellInfo {
-  pub vm: u8,
-  pub mode: Mode,
+async fn connect_cells(machines: &[dshared::Machine], cell_port: u16) -> anyhow::Result<Cells> {
+  Ok(
+    dshared::grpc::lazy_channels(machines, cell_port, |e| e)
+      .await?
+      .into_iter()
+      .map(|(vm, channel)| (vm, CellServiceClient::new(channel)))
+      .collect(),
+  )
 }
 
 pub struct DCellServer {
@@ -46,20 +57,22 @@ pub struct DCellServer {
 }
 
 impl DCellServer {
-  /// must be called inside the tokio runtime (spawns the forwarder)
-  pub fn new(info: CellInfo) -> Self {
+  pub async fn new(info: CellInfo) -> anyhow::Result<Self> {
+    let machines = dshared::into_machines(&info.machines).await?;
+    let cells = connect_cells(&machines, info.cell_port).await?;
+
     let topology = Arc::new(ArcSwap::from_pointee(Topo::new(Topology::default())));
     let (forward, forward_rx) = mpsc::channel(1024);
-    tokio::spawn(forwarder(forward_rx, topology.clone()));
+    tokio::spawn(forwarder(forward_rx, topology.clone(), cells));
 
-    Self {
+    Ok(Self {
       topology,
       drops: Arc::new(RwLock::new(Drops::default())),
       info,
       pending_acks: PendingAcks::default(),
       forward,
       streams: Mutex::new(JoinSet::new()),
-    }
+    })
   }
 }
 
@@ -73,25 +86,6 @@ async fn teardown_drop(id: &Uuid, mut info: DropInfo) -> std::io::Result<()> {
   info.child.kill().await?;
   let _ = tokio::fs::remove_file(socket_path(id)).await;
   Ok(())
-}
-
-async fn forwarder(mut outputs: mpsc::Receiver<Forward>, topo: Arc<ArcSwap<Topo>>) {
-  while let Some(Forward { from, tuple }) = outputs.recv().await {
-    // cloned out so the ArcSwap guard isn't held across the sends below
-    let Some(dest) = topo.load().get_next_drop(&from, &tuple.key).cloned() else {
-      // last stage (or a drop not in the topology): this is a final output
-      // TODO: write it to the job's destination file
-      continue;
-    };
-
-    let _req = ProcessRequest {
-      dest: dest.id,
-      tuple: Some(tuple),
-    };
-    // TODO: dest.vm -> cell address (same machine config as earlier MPs)
-    // send _req on the Process stream to that cell (open lazily, one per cell)
-    // retry until the downstream cell acks it; on WrongCell, reload topo and re-pick
-  }
 }
 
 fn get_uuid(drop_id: DropId) -> Result<Uuid, Status> {
@@ -227,8 +221,9 @@ impl CellService for DCellServer {
     self.pending_acks.lock().unwrap().clear();
     self.topology.store(Arc::new(Topo::new(Topology::default())));
 
-    // TODO: close the forwarder's outgoing streams to downstream cells (once the forwarder is real)
-    // durable logs are intentionally kept (not deleted here)
+    if self.forward.send(Forward::Reset).await.is_err() {
+      log("forwarder gone");
+    }
 
     Ok(().into())
   }
@@ -236,7 +231,6 @@ impl CellService for DCellServer {
   type ProcessStream = tokio_stream::wrappers::ReceiverStream<Result<Ack, Status>>;
 
   // one per cell-cell pair, receiving tuples, sends them to DDropServer, waits for output, and streaming ACKs
-  // intelligence: Eye >>>> Cell >>>>>>>>>>> Drop
   async fn process(
     &self,
     request: Request<Streaming<ProcessRequest>>,
@@ -288,6 +282,7 @@ async fn feed_tuples(
       log("bad dest id");
       continue;
     };
+    
     let Some(to_drop) = drops.read().await.sender(&id) else {
       log("no local drop for dest");
       let ack = Ack {
@@ -316,8 +311,6 @@ async fn feed_tuples(
       pending_acks.lock().unwrap().remove(&tuple_id.path);
       continue;
     }
-
-    // somewhere, continuously listen for channel closed for autoscaling
   }
 }
 
