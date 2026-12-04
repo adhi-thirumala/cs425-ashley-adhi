@@ -6,7 +6,7 @@ use std::{
   hash::{Hash, Hasher},
 };
 
-use drainstorm_proto::{DropLocation, Topology};
+use drainstorm_shared::{DropLocation, Topology};
 use uuid::Uuid;
 
 pub struct Topo {

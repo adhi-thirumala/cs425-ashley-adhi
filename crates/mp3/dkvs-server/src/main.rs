@@ -20,10 +20,8 @@ use std::{
   net::{Ipv4Addr, SocketAddr, SocketAddrV4},
   path::PathBuf,
   sync::{Arc, atomic::AtomicBool},
-  time::Duration,
 };
 use tokio::{select, sync::mpsc};
-use tonic::transport::Server;
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -96,8 +94,7 @@ async fn main() -> anyhow::Result<()> {
       },
     },
   );
-  let server = Server::builder()
-    .http2_keepalive_interval(Some(Duration::from_secs(10)))
+  let server = dshared::grpc::server()
     .add_service(MembershipServiceServer::new(MembershipServer::new(
       tx.clone(),
       args.port,
@@ -110,7 +107,7 @@ async fn main() -> anyhow::Result<()> {
       membership_list: tx.clone(),
     }))
     .serve(std::net::SocketAddr::V4(SocketAddrV4::new(
-      Ipv4Addr::new(0, 0, 0, 0),
+      Ipv4Addr::UNSPECIFIED,
       args.port,
     )));
 

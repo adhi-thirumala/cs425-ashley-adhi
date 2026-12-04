@@ -5,7 +5,7 @@ use dkvs_client::repl::{ClientCommands, ClientHandler};
 use dshared::repl::Handler;
 use tonic::transport::Channel;
 
-use crate::types::cell_service_client::CellServiceClient;
+use drainstorm_shared::cell_service_client::CellServiceClient;
 
 pub struct DrainstormEye {
   pub kv: ClientHandler,

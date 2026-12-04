@@ -90,10 +90,7 @@ async fn process(
   let uri = format!("http://{}", SocketAddr::new(ip, machine.port));
   tracing::debug!("trying to connect to {}", uri);
 
-  let mut connection = match Endpoint::from_shared(uri)?
-    .http2_keep_alive_interval(Duration::from_secs(30))
-    .keep_alive_timeout(Duration::from_secs(5))
-    .keep_alive_while_idle(true)
+  let mut connection = match dshared::grpc::keepalive(Endpoint::from_shared(uri)?)
     .connect()
     .await
   {

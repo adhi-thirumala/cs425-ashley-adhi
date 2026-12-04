@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use drainstorm_proto::ToDrop;
+use drainstorm_shared::ToDrop;
 use tokio::{process::Child, sync::mpsc, task::JoinHandle};
 use tonic::Status;
 use uuid::Uuid;

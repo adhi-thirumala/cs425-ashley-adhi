@@ -1,17 +1,14 @@
-mod repl;
 mod server;
-mod types;
-use std::{collections::HashMap, net::SocketAddr, path::PathBuf, time::Duration};
+
+use std::{
+  net::{Ipv4Addr, SocketAddr},
+  path::PathBuf,
+};
 
 use clap::Parser;
-use dkvs_client::{
-  Client, Consistency, Options, new_ring,
-  repl::{Alive, ClientHandler},
-};
-use local_ip_address::local_ip;
-use tonic::transport::Endpoint;
+use drainstorm_shared::eye_service_server::EyeServiceServer;
 
-use crate::{repl::DrainstormEye, types::cell_service_client::CellServiceClient};
+use crate::server::EyeServer;
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -19,54 +16,22 @@ struct Args {
   #[arg(short, long, default_value_t = 6768)]
   port: u16,
 
-  #[arg(short, long)]
-  machine_num: u8,
-
   #[arg(long)]
   machines: PathBuf,
 
-  #[arg(long)]
-  introducer: PathBuf,
+  /// Port every cell's CellService listens on.
+  #[arg(long, default_value_t = 6769)]
+  cell_port: u16,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
   let args = Args::parse();
-  let (ring, number_map) = new_ring(&args.machines).await?;
-  let machine_channels = number_map
-    .iter()
-    .map(|(&vm, member)| {
-      let addr = member.addr;
-      let channel = Endpoint::from_shared(format!("http://{addr}"))?
-        .connect_timeout(Duration::from_secs(2))
-        .connect_lazy();
-      Ok((vm as u64, CellServiceClient::new(channel)))
-    })
-    .collect::<anyhow::Result<HashMap<_, _>>>()?;
-  let client = Client::new(
-    ring,
-    Options {
-      replication: 3,
-      r: 2,
-      w: 2,
-      consistency: Consistency::Strong,
-      addr: SocketAddr::new(
-        local_ip().expect("trolled by lack of non loopback interface"),
-        args.port,
-      ),
-    },
-  )?;
-  let eye = DrainstormEye {
-    kv: ClientHandler {
-      client,
-      number_map,
-      alive: Alive::Ring,
-    },
-    machine_num: args.machine_num.into(),
-    machine_channels,
-  };
-  dshared::repl::repl("drainstorm eye> ", eye).await
-  // select against this and the drainstorm server - other than that - if we impl all of those
-  // and the drainstorm cli command - we should be fine - doesnt require us to do anything else
-  // since we know the grpc function stubs
+  let machines = dshared::into_machines(&args.machines).await?;
+  let eye = EyeServer::new(&machines, args.cell_port).await?;
+  dshared::grpc::server()
+    .add_service(EyeServiceServer::new(eye))
+    .serve(SocketAddr::from((Ipv4Addr::UNSPECIFIED, args.port)))
+    .await?;
+  Ok(())
 }

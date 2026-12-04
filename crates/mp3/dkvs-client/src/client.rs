@@ -1,5 +1,5 @@
 use crate::{
-  constants::{ALIVE_INTERVAL, ALIVE_TIMEOUT, QUERY_DURATION},
+  constants::QUERY_DURATION,
   error::{DKVSError, NodeError, NodeResult, Op, Result},
   kv::{
     self, Entry, GetRequest, GetResponse, ModeRequest, MultiPutRequest, PutRequest,
@@ -61,11 +61,9 @@ pub struct Client {
 
 fn endpoint(addr: SocketAddr) -> NodeResult<Endpoint> {
   Ok(
-    Endpoint::from_shared(format!("http://{addr}"))
-      .map_err(NodeError::InvalidEndpoint)?
-      .http2_keep_alive_interval(ALIVE_INTERVAL)
-      .keep_alive_timeout(ALIVE_TIMEOUT)
-      .keep_alive_while_idle(true)
+    dshared::grpc::keepalive(
+      Endpoint::from_shared(format!("http://{addr}")).map_err(NodeError::InvalidEndpoint)?,
+    )
       .timeout(QUERY_DURATION)
       .connect_timeout(Duration::from_secs(2)),
   )

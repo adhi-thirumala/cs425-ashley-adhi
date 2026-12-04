@@ -7,7 +7,7 @@ use std::net::SocketAddr::V4;
 use std::net::{Ipv4Addr, SocketAddrV4};
 use std::sync::OnceLock;
 use tokio::process::Command;
-use tonic::{Request, Response, Status, transport::Server};
+use tonic::{Request, Response, Status};
 
 static FILENAME: OnceLock<String> = OnceLock::new();
 
@@ -46,13 +46,13 @@ impl Query for MyQuery {
 }
 
 pub async fn serve(port: u16, machine_number: u32) -> Result<()> {
-  Server::builder()
+  dshared::grpc::server()
     .add_service(
       QueryServer::new(MyQuery { machine_number })
         .max_decoding_message_size(MAX_MESSAGE_SIZE)
         .max_encoding_message_size(MAX_MESSAGE_SIZE),
     )
-    .serve(V4(SocketAddrV4::new(Ipv4Addr::new(0, 0, 0, 0), port)))
+    .serve(V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port)))
     .await
     .map_err(|e| anyhow!(e.to_string()))
 }

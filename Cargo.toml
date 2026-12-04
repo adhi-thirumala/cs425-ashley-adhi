@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mp1", "crates/mp2", "crates/shared", "crates/mp3/dkvs-client", "crates/mp3/dkvs-server", "crates/mp4/drainstorm-cell", "crates/mp4/drainstorm-eye", "crates/mp4/drainstorm-drop", "crates/mp4/drainstorm-proto"]
+members = ["crates/mp1", "crates/mp2", "crates/shared", "crates/mp3/dkvs-client", "crates/mp3/dkvs-server", "crates/mp4/drainstorm-cell", "crates/mp4/drainstorm-eye", "crates/mp4/drainstorm-drop", "crates/mp4/drainstorm-shared", "crates/mp4/drainstorm-repl"]
 
 [workspace.dependencies]
 dshared = { path = "crates/shared" }
@@ -10,7 +10,7 @@ dkvs = { path = "crates/mp3/dkvs-server" }
 drainstorm-cell = { path = "crates/mp4/drainstorm-cell" }
 drainstorm-eye = { path = "crates/mp4/drainstorm-eye" }
 drainstorm-drop = { path = "crates/mp4/drainstorm-drop" }
-drainstorm-proto = { path = "crates/mp4/drainstorm-proto" }
+drainstorm-shared = { path = "crates/mp4/drainstorm-shared" }
 anyhow = "1.0.104"
 append-only-vec = "0.1.8"
 arc-swap = "1.9.2"
@@ -38,4 +38,4 @@ tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter"] }
 tonic-prost-build = "0.14.6"
 rocksdb = { version = "0.25", default-features = false, features = ["bindgen-runtime"] }
 tracing-appender = "0.2.5"
-
+uuid = { version = "1.29.3", features = ["v7"]}

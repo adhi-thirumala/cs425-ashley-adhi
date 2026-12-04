@@ -3,7 +3,7 @@ use std::{
   sync::{Arc, Mutex},
 };
 
-use drainstorm_proto::{
+use drainstorm_shared::{
   Ack, AckStatus, FromDrop, Output, ToDrop, Tuple, TupleId, drop_service_server::DropService,
   from_drop,
 };

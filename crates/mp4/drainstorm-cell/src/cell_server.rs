@@ -4,7 +4,7 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
-use drainstorm_proto::{
+use drainstorm_shared::{
   Ack, AckStatus, DropId, DropSpec, DropStarted, ProcessRequest, Stage, ToDrop, Topology,
   cell_service_server::CellService,
   drop_service_server::DropServiceServer,
