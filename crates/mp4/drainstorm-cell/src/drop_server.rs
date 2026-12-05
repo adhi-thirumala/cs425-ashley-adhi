@@ -1,28 +1,18 @@
-use std::{
-  collections::HashMap,
-  sync::{Arc, Mutex},
-};
+use std::sync::Mutex;
 
 use drainstorm_shared::{
   Ack, AckStatus, FromDrop, Output, ToDrop, Tuple, TupleId, drop_service_server::DropService,
   from_drop,
 };
-use tokio::sync::mpsc;
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
-pub type AckSender = mpsc::Sender<Result<Ack, Status>>;
-pub type PendingAcks = Arc<Mutex<HashMap<Vec<u64>, AckSender>>>;
-pub struct Forward {
-  pub from: Uuid,
-  pub tuple: Tuple,
-}
-pub type ForwardSender = mpsc::Sender<Forward>;
+use crate::types::{DropReceiver, Forward, ForwardSender, PendingAcks};
 
 pub struct DDropServer {
   id: Uuid,
-  receiver: Mutex<Option<mpsc::Receiver<Result<ToDrop, Status>>>>,
+  receiver: Mutex<Option<DropReceiver>>,
   pending_acks: PendingAcks,
   forward: ForwardSender,
 }
@@ -30,7 +20,7 @@ pub struct DDropServer {
 impl DDropServer {
   pub fn new(
     id: Uuid,
-    receiver: mpsc::Receiver<Result<ToDrop, Status>>,
+    receiver: DropReceiver,
     pending_acks: PendingAcks,
     forward: ForwardSender,
   ) -> Self {
@@ -106,7 +96,7 @@ async fn handle_from_drop(
         }
 
         for tuple in tuples {
-          if forward.send(Forward { from: id, tuple }).await.is_err() {
+          if forward.send(Forward::Output { from: id, tuple }).await.is_err() {
             log("forwarder gone");
             return;
           }

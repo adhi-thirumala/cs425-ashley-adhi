@@ -1,13 +1,12 @@
 use std::{
   collections::{BTreeSet, HashMap},
-  net::SocketAddr,
   time::Duration,
 };
 
 use tokio::{sync::RwLock, task::JoinSet};
 use tonic::{
   Request, Response, Status,
-  transport::{Channel, Endpoint},
+  transport::Channel,
 };
 
 use drainstorm_shared::{
@@ -15,7 +14,7 @@ use drainstorm_shared::{
   Stage, StageTopology, StartJobRequest, TaskInfo, TaskRef, Topology,
   cell_service_client::CellServiceClient, eye_service_server::EyeService,
 };
-use dshared::{Machine, dns::Dns};
+use dshared::Machine;
 use uuid::Uuid;
 
 /// Upper bound on any single eye → cell RPC, so one hung cell can't hold the job lock forever.
@@ -45,29 +44,10 @@ pub struct EyeServer {
 
 impl EyeServer {
   pub async fn new(machines: &[Machine], cell_port: u16) -> anyhow::Result<Self> {
-    let dns = Dns::new()?;
-    let cells = machines
-      .iter()
-      .map(|m| {
-        let (dns, hostname, vm) = (dns.clone(), m.hostname.clone(), u64::from(m.machine_number));
-        async move {
-          let ip = dns.lookup(&hostname).await?;
-          Ok::<_, anyhow::Error>((vm, {
-            let addr = SocketAddr::new(ip, cell_port);
-            Ok::<_, anyhow::Error>(CellServiceClient::new(
-              dshared::grpc::keepalive(Endpoint::from_shared(format!("http://{addr}"))?)
-                .timeout(CELL_RPC_TIMEOUT)
-                .connect_timeout(Duration::from_secs(2))
-                .connect_lazy(),
-            ))
-          }?))
-        }
-      })
-      .collect::<JoinSet<_>>()
-      .join_all()
-      .await
+    let cells = dshared::grpc::lazy_channels(machines, cell_port, |e| e.timeout(CELL_RPC_TIMEOUT))
+      .await?
       .into_iter()
-      .filter_map(|res| res.inspect_err(|e| tracing::error!("{e}")).ok())
+      .map(|(vm, channel)| (vm, CellServiceClient::new(channel)))
       .collect();
     Ok(Self {
       cells,

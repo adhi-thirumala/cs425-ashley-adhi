@@ -9,6 +9,12 @@ use std::{
 use drainstorm_shared::{DropLocation, Topology};
 use uuid::Uuid;
 
+pub enum Route<'a> {
+  Next(&'a DropLocation),
+  Last,
+  Unknown,
+}
+
 pub struct Topo {
   topology: Topology,
   /// drop -> index of the stage its output is routed to (the source routes to stage 0)
@@ -31,14 +37,19 @@ impl Topo {
     Self { topology, next_stage_of }
   }
 
-  /// None if `from` isn't in the topology, or it's the last stage (output goes to the job's dest file).
-  pub fn get_next_drop(&self, from: &Uuid, key: &str) -> Option<&DropLocation> {
-    let next = self.topology.stages.get(*self.next_stage_of.get(from)?)?;
+  /// `Last` if `from` is in the last stage (output goes to the job's dest file).
+  pub fn get_next_drop(&self, from: &Uuid, key: &str) -> Route<'_> {
+    let Some(&stage) = self.next_stage_of.get(from) else {
+      return Route::Unknown;
+    };
+    let Some(next) = self.topology.stages.get(stage) else {
+      return Route::Last;
+    };
     if next.drops.is_empty() {
-      return None;
+      return Route::Unknown;
     }
     let mut hasher = DefaultHasher::new();
     key.hash(&mut hasher);
-    next.drops.get((hasher.finish() % next.drops.len() as u64) as usize)
+    Route::Next(&next.drops[(hasher.finish() % next.drops.len() as u64) as usize])
   }
 }

@@ -26,3 +26,38 @@ pub fn server() -> Server {
     .http2_keepalive_timeout(Some(KEEPALIVE_TIMEOUT))
     .tcp_keepalive(Some(TCP_KEEPALIVE))
 }
+
+/// One lazily connected channel per machine, at `port`, keyed by machine number (the "vm" in
+/// drainstorm). `configure` adds per-caller settings (e.g. a per-RPC timeout) on top of the shared
+/// keepalive. Machines whose hostname doesn't resolve are logged and skipped.
+pub async fn lazy_channels(
+  machines: &[crate::Machine],
+  port: u16,
+  configure: impl Fn(Endpoint) -> Endpoint,
+) -> anyhow::Result<std::collections::HashMap<u64, tonic::transport::Channel>> {
+  let dns = crate::dns::Dns::new()?;
+  let addrs = machines
+    .iter()
+    .map(|m| {
+      let (dns, hostname, vm) = (dns.clone(), m.hostname.clone(), u64::from(m.machine_number));
+      async move { Ok::<_, crate::dns::DnsError>((vm, std::net::SocketAddr::new(dns.lookup(&hostname).await?, port))) }
+    })
+    .collect::<tokio::task::JoinSet<_>>()
+    .join_all()
+    .await;
+
+  let mut channels = std::collections::HashMap::new();
+  for res in addrs {
+    let (vm, addr) = match res {
+      Ok(x) => x,
+      Err(e) => {
+        tracing::error!("{e}");
+        continue;
+      }
+    };
+    let endpoint = configure(keepalive(Endpoint::from_shared(format!("http://{addr}"))?))
+      .connect_timeout(Duration::from_secs(2));
+    channels.insert(vm, endpoint.connect_lazy());
+  }
+  Ok(channels)
+}

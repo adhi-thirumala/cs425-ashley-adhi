@@ -13,7 +13,7 @@ use tokio::{
 };
 use tonic::Status;
 
-use crate::{drop_server::PendingAcks, drops::DropSender};
+use crate::types::{DropSender, PendingAcks};
 
 /// Max lines handed to the source drop but not yet acked (output logged by the cell). Also the
 /// ack channel's capacity, so `handle_from_drop` never blocks sending us an ack.

@@ -5,6 +5,7 @@ mod client;
 mod topology;
 mod drops;
 mod source;
+mod forwarder;
 
 #[tokio::main]
 async fn main() {
