@@ -11,26 +11,29 @@ use uuid::Uuid;
 
 pub struct Topo {
   topology: Topology,
-  stage_of: HashMap<Uuid, usize>,
+  /// drop -> index of the stage its output is routed to (the source routes to stage 0)
+  next_stage_of: HashMap<Uuid, usize>,
 }
 
 impl Topo {
   pub fn new(topology: Topology) -> Self {
-    let mut stage_of = HashMap::new();
-    for (i, stage) in topology.stages.iter().enumerate() {
-      for drop in &stage.drops {
-        let Some(id) = drop.id.as_ref() else { continue };
-        let Ok(id) = Uuid::from_slice(&id.uuid) else { continue };
-        stage_of.insert(id, i);
-      }
-    }
-    Self { topology, stage_of }
+    let uuid_of =
+      |loc: &DropLocation| loc.id.as_ref().and_then(|id| Uuid::from_slice(&id.uuid).ok());
+    let next_stage_of = topology
+      .source
+      .iter()
+      .filter_map(uuid_of)
+      .map(|id| (id, 0))
+      .chain(topology.stages.iter().enumerate().flat_map(|(i, stage)| {
+        stage.drops.iter().filter_map(uuid_of).map(move |id| (id, i + 1))
+      }))
+      .collect();
+    Self { topology, next_stage_of }
   }
 
   /// None if `from` isn't in the topology, or it's the last stage (output goes to the job's dest file).
   pub fn get_next_drop(&self, from: &Uuid, key: &str) -> Option<&DropLocation> {
-    let stage = *self.stage_of.get(from)?;
-    let next = self.topology.stages.get(stage + 1)?;
+    let next = self.topology.stages.get(*self.next_stage_of.get(from)?)?;
     if next.drops.is_empty() {
       return None;
     }

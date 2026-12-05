@@ -11,8 +11,8 @@ use tonic::{
 };
 
 use drainstorm_shared::{
-  DropId, DropLocation, DropSpec, JobSpec, ListTasksResponse, ReportRatesRequest, Stage,
-  StageTopology, StartJobRequest, TaskInfo, TaskRef, Topology,
+  DropId, DropLocation, DropSpec, JobSpec, ListTasksResponse, ReportRatesRequest, SourceSpec,
+  Stage, StageTopology, StartJobRequest, TaskInfo, TaskRef, Topology,
   cell_service_client::CellServiceClient, eye_service_server::EyeService,
 };
 use dshared::{Machine, dns::Dns};
@@ -106,6 +106,7 @@ impl EyeServer {
           stage: Some(stage.clone()),
           mode: spec.mode.clone(),
           topology: Some(topology.clone()),
+          source: None,
         };
         async move {
           let uuid = request
@@ -192,6 +193,7 @@ impl EyeServer {
 fn build_topology(
   spec: &JobSpec,
   vms: impl IntoIterator<Item = u64>,
+  source: Uuid,
   source_vm: u64,
 ) -> Result<Topology, Status> {
   if spec.stages.is_empty() {
@@ -232,7 +234,16 @@ fn build_topology(
         .collect(),
     })
     .collect();
-  Ok(Topology { version: 1, stages })
+  Ok(Topology {
+    version: 1,
+    stages,
+    source: Some(DropLocation {
+      id: Some(DropId {
+        uuid: source.as_bytes().to_vec(),
+      }),
+      vm: source_vm,
+    }),
+  })
 }
 
 #[tonic::async_trait]
@@ -257,24 +268,25 @@ impl EyeService for EyeServer {
         "a job is already running; terminate_run first",
       ));
     }
-    let topology = build_topology(&spec, self.cells.keys().copied(), source_vm)?;
+    let source_uuid = Uuid::now_v7();
+    let topology = build_topology(&spec, self.cells.keys().copied(), source_uuid, source_vm)?;
     let mut drops = self.spawn_drops(&spec, &topology).await?;
 
-    let source_uuid = Uuid::now_v7();
     let source = DropSpec {
       id: Some(DropId {
         uuid: source_uuid.as_bytes().to_vec(),
       }),
+      // Identity operator; the source's cell reads `input_src_file` and feeds it.
       stage: Some(Stage {
         exe: SOURCE_EXE.to_owned(),
-        // argv: <input_rate> <input_src_file>; rate 0 = unthrottled.
-        args: vec![
-          spec.input_rate.unwrap_or(0).to_string(),
-          spec.input_src_file.clone(),
-        ],
+        args: Vec::new(),
       }),
       mode: spec.mode.clone(),
       topology: Some(topology.clone()),
+      source: Some(SourceSpec {
+        file: spec.input_src_file.clone(),
+        rate: spec.input_rate,
+      }),
     };
     let started = match source_cell.start_job(source).await {
       Ok(started) => started.into_inner(),

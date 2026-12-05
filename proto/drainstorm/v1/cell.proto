@@ -21,6 +21,14 @@ message DropSpec {
   Stage stage = 2;
   Mode mode = 3;
   Topology topology = 4;
+  // Set only for the source drop: the cell feeds it `file` line by line.
+  SourceSpec source = 5;
+}
+
+message SourceSpec {
+  string file = 1;
+  // Tuples/sec cap; unset or 0 = unthrottled.
+  optional uint64 rate = 2;
 }
 
 message DropStarted {

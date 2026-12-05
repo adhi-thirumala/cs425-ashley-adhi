@@ -29,6 +29,7 @@ use crate::{
   drop_server::{DDropServer, Forward, ForwardSender, PendingAcks},
   drops::{DropInfo, Drops},
   topology::Topo,
+  source,
 };
 
 pub struct CellInfo {
@@ -65,6 +66,9 @@ impl DCellServer {
 }
 
 async fn teardown_drop(id: &Uuid, mut info: DropInfo) -> std::io::Result<()> {
+  if let Some(feeder) = info.feeder.take() {
+    feeder.abort();
+  }
   info.server.abort();
   let _ = info.server.await;
   info.child.kill().await?;
@@ -146,6 +150,7 @@ async fn create_drop(
       server: drop_server,
       child,
       sender,
+      feeder: None,
     },
     DropStarted {
       pid,
@@ -173,10 +178,23 @@ impl CellService for DCellServer {
     let topology = info
       .topology
       .ok_or_else(|| Status::invalid_argument("Missing topology"))?;
+    // opened before spawning so a bad path fails start_job instead of a background task
+    let source = match info.source {
+      Some(spec) => Some((source::open(&spec.file).await?, spec)),
+      None => None,
+    };
 
-    let (drop_info, started) = create_drop(id, stage, mode, self.pending_acks.clone(), self.forward.clone())
+    let (mut drop_info, started) = create_drop(id, stage, mode, self.pending_acks.clone(), self.forward.clone())
       .await
       .map_err(|e| Status::internal(format!("Failed to start drop: {e}")))?;
+    drop_info.feeder = source.map(|(lines, spec)| {
+      tokio::spawn(source::feed(
+        spec,
+        lines,
+        drop_info.sender.clone(),
+        self.pending_acks.clone(),
+      ))
+    });
 
     self.topology.store(Arc::new(Topo::new(topology)));
     self.drops.write().await.add(id, drop_info);

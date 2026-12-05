@@ -50,14 +50,25 @@ async fn serve<O: Operator>(mut op: O, socket: PathBuf) -> anyhow::Result<()> {
     match msg?.msg {
       Some(to_drop::Msg::Tuple(tuple)) => {
         let input = tuple.id.unwrap_or_default();
-        let tuples = op
-          .process(Record { key: tuple.key, value: tuple.value })
+        let records: Vec<Record> =
+          op.process(Record { key: tuple.key, value: tuple.value }).into_iter().collect();
+        anyhow::ensure!(
+          !O::KEEP_INPUT_ID || records.len() <= 1,
+          "KEEP_INPUT_ID operator emitted {} records for one input",
+          records.len()
+        );
+        let tuples = records
           .into_iter()
           .enumerate()
           .map(|(i, Record { key, value })| {
-            let mut path = Vec::with_capacity(input.path.len() + 1);
-            path.extend_from_slice(&input.path);
-            path.push(i as u64);
+            let path = if O::KEEP_INPUT_ID {
+              input.path.clone()
+            } else {
+              let mut path = Vec::with_capacity(input.path.len() + 1);
+              path.extend_from_slice(&input.path);
+              path.push(i as u64);
+              path
+            };
             Tuple { id: Some(TupleId { path }), key, value }
           })
           .collect();
