@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow.workspace = true
+bytes.workspace = true
 clap.workspace = true
 dkvs-client.workspace = true
 drainstorm-shared.workspace = true
@@ -13,3 +14,5 @@ local-ip-address.workspace = true
 shlex.workspace = true
 tokio.workspace = true
 tonic.workspace = true
+toml.workspace = true
+uuid.workspace = true

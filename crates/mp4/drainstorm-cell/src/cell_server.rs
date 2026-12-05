@@ -118,8 +118,6 @@ async fn create_drop(
       .serve_with_incoming(stream),
   );
 
-  // tuples sent before the drop connects just wait in the channel
-  // argv contract: drainstorm_drop::run
   let mut child = match Command::new(&stage.exe)
     .args([mode.to_string(), id.to_string()])
     .args(&stage.args)
