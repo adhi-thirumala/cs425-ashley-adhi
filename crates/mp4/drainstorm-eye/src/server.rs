@@ -10,8 +10,8 @@ use tonic::{
 };
 
 use drainstorm_shared::{
-  DropId, DropLocation, DropSpec, JobSpec, ListTasksResponse, ReportRatesRequest, Stage,
-  StageTopology, StartJobRequest, TaskInfo, TaskRef, Topology,
+  DropId, DropLocation, DropSpec, JobSpec, ListTasksResponse, ReportRatesRequest, SourceSpec,
+  Stage, StageTopology, StartJobRequest, TaskInfo, TaskRef, Topology,
   cell_service_client::CellServiceClient, eye_service_server::EyeService,
 };
 use dshared::Machine;
@@ -80,12 +80,13 @@ impl EyeServer {
           .map(move |location| (idx, stage, location))
       })
       .map(|(idx, stage, DropLocation { id, vm })| {
-        let (vm, mut cell) = (*vm, self.cells[vm].clone());
+        let (vm, cell) = (*vm, self.cell(*vm));
         let request = DropSpec {
           id: id.clone(),
           stage: Some(stage.clone()),
           mode: spec.mode.clone(),
           topology: Some(topology.clone()),
+          source: None,
         };
         async move {
           let uuid = request
@@ -93,7 +94,7 @@ impl EyeServer {
             .as_ref()
             .and_then(|id| Uuid::from_slice(&id.uuid).ok())
             .ok_or_else(|| Status::internal(format!("drop on vm {vm} has no valid id")))?;
-          let started = cell
+          let started = cell?
             .start_job(request)
             .await
             .map_err({
@@ -140,9 +141,9 @@ impl EyeServer {
     drops
       .iter()
       .map(|(&uuid, drop)| {
-        let (vm, mut cell) = (drop.vm, self.cells[&drop.vm].clone());
+        let (vm, cell) = (drop.vm, self.cell(drop.vm));
         async move {
-          cell
+          cell?
             .stop_job(DropId {
               uuid: uuid.as_bytes().to_vec(),
             })
@@ -172,6 +173,7 @@ impl EyeServer {
 fn build_topology(
   spec: &JobSpec,
   vms: impl IntoIterator<Item = u64>,
+  source: Uuid,
   source_vm: u64,
 ) -> Result<Topology, Status> {
   if spec.stages.is_empty() {
@@ -212,12 +214,20 @@ fn build_topology(
         .collect(),
     })
     .collect();
-  Ok(Topology { version: 1, stages })
+  Ok(Topology {
+    version: 1,
+    stages,
+    source: Some(DropLocation {
+      id: Some(DropId {
+        uuid: source.as_bytes().to_vec(),
+      }),
+      vm: source_vm,
+    }),
+  })
 }
 
 #[tonic::async_trait]
 impl EyeService for EyeServer {
-  /// REPL
   async fn start_job(&self, request: Request<StartJobRequest>) -> Result<Response<()>, Status> {
     let StartJobRequest { spec, source_vm } = request.into_inner();
     let spec = spec.ok_or_else(|| Status::invalid_argument("didnt send job spec"))?;
@@ -232,34 +242,31 @@ impl EyeService for EyeServer {
       .cloned()
       .ok_or_else(|| Status::invalid_argument(format!("no cell on source vm {source_vm}")))?;
 
-    // Held across the cell RPCs so nothing else sees a half-started job.
     let mut job = self.job.write().await;
     if job.is_some() {
       return Err(Status::failed_precondition(
         "a job is already running; terminate_run first",
       ));
     }
-    let topology = build_topology(&spec, self.cells.keys().copied(), source_vm)?;
+    let source_uuid = Uuid::now_v7();
+    let topology = build_topology(&spec, self.cells.keys().copied(), source_uuid, source_vm)?;
     let mut drops = self.spawn_drops(&spec, &topology).await?;
 
-    let source_uuid = Uuid::now_v7();
     let source = DropSpec {
       id: Some(DropId {
         uuid: source_uuid.as_bytes().to_vec(),
       }),
+      // Identity operator; the source's cell reads `input_src_file` and feeds it.
       stage: Some(Stage {
         exe: SOURCE_EXE.to_owned(),
-        args: std::iter::once(spec.input_src_file.clone())
-          .chain(
-            spec
-              .input_rate
-              .into_iter()
-              .flat_map(|rate| ["--input-rate".to_owned(), rate.to_string()]),
-          )
-          .collect(),
+        args: Vec::new(),
       }),
       mode: spec.mode.clone(),
       topology: Some(topology.clone()),
+      source: Some(SourceSpec {
+        file: spec.input_src_file.clone(),
+        rate: spec.input_rate,
+      }),
     };
     let started = match source_cell.start_job(source).await {
       Ok(started) => started.into_inner(),

@@ -9,6 +9,8 @@ pub struct DropInfo {
   pub server: JoinHandle<Result<(), tonic::transport::Error>>,
   pub child: Child, 
   pub sender: DropSender,
+  /// Source drop only: the task feeding it lines from the input file.
+  pub feeder: Option<JoinHandle<()>>,
 }
 
 #[derive(Default)]

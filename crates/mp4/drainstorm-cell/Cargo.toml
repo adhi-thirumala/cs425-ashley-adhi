@@ -11,7 +11,7 @@ dshared.workspace = true
 drainstorm-shared.workspace = true
 prost.workspace = true
 prost-types.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util"] }
 tokio-stream = "0.1.19"
 tonic.workspace = true
 tonic-prost.workspace = true
