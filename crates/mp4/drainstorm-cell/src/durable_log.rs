@@ -45,21 +45,6 @@ async fn read_meta(id: &Uuid, dkvs: &Client, alive: &[Member]) -> Result<u64, St
   ))
 }
 
-// I argue that we can durably log the tuples a drop has processed, sent, and had ACK'd,
-// and nothing else (i.e., we do not need to durably log the tuples that have been processed
-// and not ACK'd).
-//
-// Processed tuples are handed back to the cell and ACK'd afterwards. Since the cell does
-// not go down, functionally, these tuples are durably logged.
-//
-// Even if the associated drop for the pending tuples goes down, the cell stays up along
-// with the pending tuples, which it will continue to try to send.
-//
-// In the end, tuples will still be processed exactly-once.
-//
-// Consequently, `replay_log` only has to recover the tuples a drop has seen and
-// successfully ACK'd, to prevent reprocessing tuples that have been processed and are
-// not pending.
 pub async fn replay_log(
   id: &Uuid,
   dkvs: &Client,

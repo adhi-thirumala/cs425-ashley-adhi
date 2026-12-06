@@ -8,7 +8,8 @@ use drainstorm_drop::socket_path;
 use arc_swap::ArcSwap;
 use drainstorm_shared::eye_service_client::EyeServiceClient;
 use drainstorm_shared::{
-  Ack, AckStatus, DropId, DropSpec, DropStarted, ProcessRequest, Stage, ToDrop, Topology,
+  Ack, AckStatus, DropId, DropSpec, DropStarted, ProcessRequest, Stage, TaskDiedRequest, ToDrop,
+  Topology,
   cell_service_client::CellServiceClient,
   cell_service_server::CellService,
   drop_service_server::DropServiceServer,
@@ -153,6 +154,8 @@ async fn teardown_drop(info: DropInfo) {
 async fn watch_drop(
   id: Uuid,
   instance: u64,
+  vm: u64,
+  pid: u32,
   mut child: Child,
   server: DropServerHandle,
   kill: oneshot::Receiver<()>,
@@ -183,11 +186,16 @@ async fn watch_drop(
   }
 
   if died {
-    // TODO: check the eye's task_died is idempotent
+    // retrying is safe: the eye ignores a report unless vm + pid match the drop's current run,
+    // so a repeated or late report can't bury a replacement that reuses this drop's id
     let mut backoff = Duration::from_millis(100);
     loop {
-      let request = Request::new(DropId {
-        uuid: id.as_bytes().to_vec(),
+      let request = Request::new(TaskDiedRequest {
+        id: Some(DropId {
+          uuid: id.as_bytes().to_vec(),
+        }),
+        vm,
+        pid,
       });
       match eye.task_died(request).await {
         Ok(_) => break,
@@ -304,10 +312,11 @@ impl CellService for DCellServer {
       teardown_drop(old).await;
     }
 
-    if !self.shared.done.lock().unwrap().contains_key(&id) {
-      let replayed = replay_log(&id, &self.shared.dkvs, &self.shared.alive).await?;
-      self.shared.done.lock().unwrap().insert(id, replayed);
-    }
+    // always replay, even if this cell already knows the drop: a restarted drop keeps its id, so
+    // runs on other cells may have logged inputs since this cell last hosted it. merged, not
+    // replaced, so inputs marked here whose log write failed aren't forgotten
+    let replayed = replay_log(&id, &self.shared.dkvs, &self.shared.alive).await?;
+    self.shared.done.lock().unwrap().entry(id).or_default().extend(replayed);
 
     let NewDrop {
       server,
@@ -336,6 +345,8 @@ impl CellService for DCellServer {
     let watcher = tokio::spawn(watch_drop(
       id,
       instance,
+      u64::from(self.info.vm),
+      started.pid,
       child,
       server,
       kill_rx,

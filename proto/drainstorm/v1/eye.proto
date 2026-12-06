@@ -14,7 +14,7 @@ service EyeService {
 
   // Cell
   rpc ReportRates(ReportRatesRequest) returns (google.protobuf.Empty);
-  rpc TaskDied(DropId) returns (google.protobuf.Empty);
+  rpc TaskDied(TaskDiedRequest) returns (google.protobuf.Empty);
 }
 
 message JobSpec {
@@ -52,6 +52,14 @@ message ListTasksResponse {
 message DropRate {
   DropId id = 1;
   double tuples_per_sec = 2;
+}
+
+// A drop exited on its own. A restarted drop keeps its DropId, so vm + pid say which run died:
+// the eye ignores a (late or repeated) report that doesn't match the drop's current run.
+message TaskDiedRequest {
+  DropId id = 1;
+  uint64 vm = 2;
+  uint32 pid = 3;
 }
 
 message ReportRatesRequest {

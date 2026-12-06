@@ -11,7 +11,8 @@ use tonic::{Code, Request, Response, Status, transport::Channel};
 
 use drainstorm_shared::{
   Autoscale, DropId, DropLocation, DropRate, DropSpec, JobSpec, ListTasksResponse,
-  ReportRatesRequest, SourceSpec, Stage, StageTopology, StartJobRequest, TaskInfo, TaskRef,
+  ReportRatesRequest, SourceSpec, Stage, StageTopology, StartJobRequest, TaskDiedRequest,
+  TaskInfo, TaskRef,
   Topology, cell_service_client::CellServiceClient, eye_service_server::EyeService, mode,
 };
 use dshared::Machine;
@@ -39,8 +40,9 @@ struct Job {
   topology: Topology,
   /// Live drops only; everything that schedules, routes, or tears down reads this.
   drops: HashMap<Uuid, DropState>,
-  /// Killed, crashed, or drained drops, kept so `resolve_task` can still find their logs.
-  dead: HashMap<Uuid, DropState>,
+  /// Killed, crashed, or drained runs, oldest first, kept so `resolve_task` can still find their
+  /// logs. A list, not a map: a restarted drop keeps its uuid, so one uuid can die many times.
+  dead: Vec<(Uuid, DropState)>,
   /// Per stage, from `STATEFUL_FLAG`.
   stateful: Vec<bool>,
   /// Per stage, when it last scaled (or job start); gates `SCALE_COOLDOWN`.
@@ -51,8 +53,8 @@ impl Job {
   /// Moves a drop from `drops` to `dead`; `None` if it wasn't live.
   fn bury(&mut self, uuid: Uuid) -> Option<&DropState> {
     let drop = self.drops.remove(&uuid)?;
-    self.dead.insert(uuid, drop);
-    self.dead.get(&uuid)
+    self.dead.push((uuid, drop));
+    self.dead.last().map(|(_, d)| d)
   }
 }
 
@@ -374,9 +376,11 @@ impl EyeServer {
 
   /// Starts a replacement for stage drop `dead` in the same topology slot, so keys keep
   /// hashing to the same index, then pushes the new topology version to every cell.
+  /// The replacement keeps `dead`'s uuid: the cells key exactly-once state (durable log, done
+  /// and in-progress sets, the forwarder's unacked outputs) by it, so it must survive restarts.
   async fn respawn(&self, job: &mut Job, dead: Uuid, stage: usize) -> Result<(), Status> {
     let vm = self.least_loaded_vm(job)?;
-    let uuid = Uuid::now_v7();
+    let uuid = dead;
 
     let mut topology = job.topology.clone();
     let slot = topology
@@ -586,7 +590,7 @@ impl EyeService for EyeServer {
       spec,
       topology,
       drops,
-      dead: HashMap::new(),
+      dead: Vec::new(),
       stateful,
     });
     Ok(Response::new(()))
@@ -668,19 +672,21 @@ impl EyeService for EyeServer {
       .as_ref()
       .ok_or_else(|| Status::failed_precondition("no job running"))?;
     // Live PIDs are unique per VM. Dead ones may share a recycled PID, so prefer
-    // the newest; UUIDv7 orders by creation time.
+    // the newest; `dead` is oldest first.
     job
       .drops
       .iter()
       .find(|(_, d)| d.vm == vm && d.pid == pid)
+      .map(|(uuid, _)| uuid)
       .or_else(|| {
         job
           .dead
           .iter()
-          .filter(|(_, d)| d.vm == vm && d.pid == pid)
-          .max_by_key(|&(&uuid, _)| uuid)
+          .rev()
+          .find(|(_, d)| d.vm == vm && d.pid == pid)
+          .map(|(uuid, _)| uuid)
       })
-      .map(|(uuid, _)| {
+      .map(|uuid| {
         Response::new(DropId {
           uuid: uuid.as_bytes().to_vec(),
         })
@@ -724,14 +730,21 @@ impl EyeService for EyeServer {
     }
   }
 
-  async fn task_died(&self, request: Request<DropId>) -> Result<Response<()>, Status> {
-    let uuid = Uuid::from_slice(&request.into_inner().uuid)
+  async fn task_died(&self, request: Request<TaskDiedRequest>) -> Result<Response<()>, Status> {
+    let TaskDiedRequest { id, vm, pid } = request.into_inner();
+    let uuid = Uuid::from_slice(&id.unwrap_or_default().uuid)
       .map_err(|e| Status::invalid_argument(format!("bad drop id: {e}")))?;
     let mut guard = self.job.write().await;
     // A report racing kill_task or terminate_run is expected; treat it as a no-op.
     let Some(job) = guard.as_mut() else {
       return Ok(Response::new(()));
     };
+    // Only the drop's current run counts. The cell retries until it gets Ok, so a report can
+    // repeat or arrive late, after the drop was already restarted under the same uuid; that
+    // report is about an older run and must not bury the replacement.
+    if !job.drops.get(&uuid).is_some_and(|d| d.vm == vm && d.pid == pid) {
+      return Ok(Response::new(()));
+    }
     let Some(stage) = job.bury(uuid).map(|d| d.stage) else {
       return Ok(Response::new(()));
     };
