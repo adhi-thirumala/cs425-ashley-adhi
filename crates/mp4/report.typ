@@ -17,12 +17,22 @@
   number-align: right,
 )
 
+
 = Design
+Our design is composed of an Eye (resource manager), Cells at each VM (node managers), and Drops (tasks).
+
+adhi discusses the Eye
+
+ashley discusses the Cells
+
+adhi discusses the drop
+
 
 = MP3/DKVS Use
-
-// TODO: write about durable logging (the argument above replay_log in drainstorm-cell/src/cell_server.rs)
+ashley does this i think
 
 = LLM use
+the heart does this
 
 = Measurements
+claude does this
