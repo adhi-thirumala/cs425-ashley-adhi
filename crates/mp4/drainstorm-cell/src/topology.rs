@@ -3,7 +3,8 @@ use std::{
   hash::{Hash, Hasher},
 };
 
-use drainstorm_shared::{DropLocation, Topology};
+use drainstorm_drop::csv;
+use drainstorm_shared::{DropLocation, Topology, Tuple};
 use uuid::Uuid;
 
 pub enum Route<'a> {
@@ -39,11 +40,12 @@ impl Topo {
     self.next_stage_of.get(from).copied()
   }
 
-  /// the drop in stage `stage` that gets `key`. `Last` if there is no such stage (the output
+  /// the drop in stage `stage` that gets `tuple`. `Last` if there is no such stage (the output
   /// goes to the job's dest file), `Unknown` if the stage currently has no drops.
   /// routes by stage, not by sender, so a drained drop (already gone from the topology) can
-  /// still send its last outputs on
-  pub fn route(&self, stage: usize, key: &str) -> Route<'_> {
+  /// still send its last outputs on. the partition key is the tuple's key, or CSV column
+  /// `partition_column` of its value when the stage sets one (e.g. an aggregate grouping by it)
+  pub fn route(&self, stage: usize, tuple: &Tuple) -> Route<'_> {
     let Some(next) = self.topology.stages.get(stage) else {
       return Route::Last;
     };
@@ -51,7 +53,58 @@ impl Topo {
       return Route::Unknown;
     }
     let mut hasher = DefaultHasher::new();
-    key.hash(&mut hasher);
+    match next.partition_column {
+      Some(column) => {
+        let line = String::from_utf8_lossy(&tuple.value);
+        csv::field(&line, column as usize).hash(&mut hasher);
+      }
+      None => tuple.key.hash(&mut hasher),
+    }
     Route::Next(&next.drops[(hasher.finish() % next.drops.len() as u64) as usize])
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use drainstorm_shared::{DropId, StageTopology};
+
+  use super::*;
+
+  fn topo(partition_column: Option<u32>) -> Topo {
+    let drops = (0..3)
+      .map(|vm| DropLocation {
+        id: Some(DropId { uuid: Uuid::now_v7().as_bytes().to_vec() }),
+        vm,
+      })
+      .collect();
+    Topo::new(Topology {
+      stages: vec![StageTopology { drops, partition_column }],
+      ..Topology::default()
+    })
+  }
+
+  fn vm_of(topo: &Topo, line: usize, value: &str) -> u64 {
+    let tuple = Tuple { id: None, key: format!("dataset1.csv:{line}"), value: value.into() };
+    match topo.route(0, &tuple) {
+      Route::Next(loc) => loc.vm,
+      _ => panic!("expected a drop"),
+    }
+  }
+
+  #[test]
+  fn partition_column_sends_a_group_to_one_drop() {
+    let topo = topo(Some(2));
+    // same column 2, different keys (line numbers) and other columns
+    let vms: Vec<_> = (0..50)
+      .map(|i| vm_of(&topo, i, &format!("\"{i},1\",\"x,{i}\",R7-9A,{i}")))
+      .collect();
+    assert!(vms.iter().all(|&vm| vm == vms[0]), "{vms:?}");
+  }
+
+  #[test]
+  fn without_partition_column_routes_by_key() {
+    let topo = topo(None);
+    let vms: Vec<_> = (0..50).map(|i| vm_of(&topo, i, "\"1,1\",\"x\",R7-9A")).collect();
+    assert!(vms.iter().any(|&vm| vm != vms[0]), "keys should spread over drops");
   }
 }

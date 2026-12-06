@@ -28,6 +28,10 @@ struct Args {
   /// TOML file with the eye's `hostname`, `port`, and `machine_number`.
   #[arg(long)]
   eye: PathBuf,
+
+  /// Run this one command (e.g. `-- list_tasks`) and exit, instead of starting the repl.
+  #[arg(last = true)]
+  command: Vec<String>,
 }
 
 #[tokio::main]
@@ -61,5 +65,10 @@ async fn main() -> anyhow::Result<()> {
     machine_num: args.machine_num.into(),
     eye: EyeServiceClient::new(eye_channel),
   };
-  dshared::repl::repl("drainstorm > ", handler).await
+  if args.command.is_empty() {
+    return dshared::repl::repl("drainstorm > ", handler).await;
+  }
+  let mut cli = dshared::repl::command::<DrainstormEye>();
+  println!("{}", dshared::repl::run_once(&mut cli, &handler, args.command).await);
+  Ok(())
 }

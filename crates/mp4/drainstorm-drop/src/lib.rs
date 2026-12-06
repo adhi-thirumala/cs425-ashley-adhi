@@ -1,3 +1,4 @@
+pub mod csv;
 mod operator;
 mod record;
 mod run;

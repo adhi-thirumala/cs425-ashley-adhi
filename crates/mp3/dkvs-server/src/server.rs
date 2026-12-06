@@ -46,6 +46,13 @@ impl DkvService for DkvServer {
     let entry = request
       .entry
       .ok_or_else(|| tonic::Status::invalid_argument("failed to pass entry"))?;
+    if entry.value.len() > dkvs_client::MAX_VALUE_SIZE {
+      return Err(tonic::Status::invalid_argument(format!(
+        "value is {} bytes; the limit is {}",
+        entry.value.len(),
+        dkvs_client::MAX_VALUE_SIZE
+      )));
+    }
     let log = format!("responded put key {}", &request.key);
     let handle = tokio::spawn({
       let store = self.store.clone();

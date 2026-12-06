@@ -22,6 +22,9 @@ pub enum DKVSError {
     needed: usize,
     node_errors: Vec<NodeError>,
   },
+
+  #[error("value is {size} bytes; the limit is {max}")]
+  ValueTooLarge { size: usize, max: usize },
 }
 
 #[derive(Error, Debug)]

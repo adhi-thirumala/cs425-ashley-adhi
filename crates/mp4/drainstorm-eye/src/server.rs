@@ -30,16 +30,28 @@ const SOURCE_EXE: &str = "./drainstorm_source";
 /// `hash(key) % len`, moving keys away from the drop holding their aggregate.
 const STATEFUL_FLAG: &str = "--stateful";
 
-/// Minimum time between scaling steps on one stage, so a new drop (reporting 0 until its first
-/// report) or a drained one's lost share can settle into the rates before the next decision.
-const SCALE_COOLDOWN: Duration = Duration::from_secs(5);
+/// `--partition-column N` in a stage's op_args (stripped like `STATEFUL_FLAG`): tuples are routed
+/// into that stage by CSV column N of their value instead of their key, so e.g. an aggregate
+/// grouping by column N sees every line of a group in one task.
+const PARTITION_FLAG: &str = "--partition-column";
 
-/// One cell's `report_rates` call: its drops' input rates (tuples/sec), and the duplicates they
-/// rejected since its last report.
+/// A rate report covers about the second before it arrives. After a scaling step, a stage is only
+/// sampled again once every drop in it has reported a window that starts after the step, so the
+/// new drop (or a drained one's lost share) is in the rates; a decision lands ~1-2s after a step.
+const RATE_WINDOW: Duration = Duration::from_millis(1100);
+
+/// The run has ended once the source is done and every cell has reported no outstanding work
+/// this many times in a row.
+const IDLE_REPORTS_TO_END: u32 = 2;
+
+/// One cell's `report_rates` call: its drops' input rates (tuples/sec), the duplicates they
+/// rejected since its last report, and its outstanding work.
 pub struct RateReport {
   vm: u64,
   rates: Vec<(Uuid, f64)>,
   rejections: Vec<Rejection>,
+  outstanding: u64,
+  source_done: bool,
 }
 
 struct Job {
@@ -52,7 +64,7 @@ struct Job {
   dead: Vec<(Uuid, DropState)>,
   /// Per stage, from `STATEFUL_FLAG`.
   stateful: Vec<bool>,
-  /// Per stage, when it last scaled (or job start); gates `SCALE_COOLDOWN`.
+  /// Per stage, when it last scaled (or job start); see `RATE_WINDOW`.
   scaled_at: Vec<Instant>,
   /// The RainStorm command that started this run, as typed.
   command: String,
@@ -61,6 +73,12 @@ struct Job {
   /// Next unused final-stage output task number. Numbers are never reused (a drained task's
   /// stored output stays under its number), so the repl's tasks 0, 1, ... have no gaps.
   next_output_task: u64,
+  /// Per vm that has reported: consecutive reports with no outstanding work.
+  idle_reports: HashMap<u64, u32>,
+  /// The source has read all its input and had every line acked.
+  source_done: bool,
+  /// "run ended" is already in the audit trail.
+  ended: bool,
 }
 
 impl Job {
@@ -100,6 +118,25 @@ impl Job {
     self.dead.push((uuid, drop));
     self.dead.last().map(|(_, d)| d)
   }
+
+  /// Records the end of the run once all input is processed: the source is done, and every vm
+  /// that hosts a drop or has reported work reports none, `IDLE_REPORTS_TO_END` times in a row.
+  fn check_ended(&mut self) {
+    let idle = |vm: &u64| self.idle_reports.get(vm).is_some_and(|&n| n >= IDLE_REPORTS_TO_END);
+    if self.ended
+      || !self.source_done
+      || !self.drops.values().map(|d| d.vm).all(|vm| idle(&vm))
+      || !self.idle_reports.keys().all(idle)
+    {
+      return;
+    }
+    self.ended = true;
+    tracing::info!("run ended: all input processed");
+    self.audit.log(format_args!(
+      "run ended (input exhausted and every tuple processed): {}",
+      self.command
+    ));
+  }
 }
 
 struct DropState {
@@ -109,7 +146,8 @@ struct DropState {
   vm: u64,
   pid: u32,
   audit_file: String,
-  rate: f64,
+  /// Latest input rate (tuples/sec) and when it arrived; None until the first report.
+  rate: Option<(f64, Instant)>,
 }
 
 pub struct EyeServer {
@@ -150,11 +188,14 @@ impl EyeServer {
         vm,
         rates,
         rejections,
+        outstanding,
+        source_done,
       } = report;
+      let now = Instant::now();
       // Drops that died since the cell measured them are skipped; their rate is meaningless now.
       for (uuid, rate) in rates {
         if let Some(drop) = job.drops.get_mut(&uuid) {
-          drop.rate = rate;
+          drop.rate = Some((rate, now));
           let stage = drop.stage.map_or("source".to_owned(), |s| format!("stage {s}"));
           job
             .audit
@@ -176,12 +217,17 @@ impl EyeServer {
           "rejected duplicate {path:?} key={key:?} by task {task} on vm {vm}: {reason}"
         ));
       }
+      let idle = job.idle_reports.entry(vm).or_default();
+      *idle = if outstanding == 0 { *idle + 1 } else { 0 };
+      job.source_done |= source_done;
+      job.check_ended();
       self.autoscale(job).await;
     }
   }
 
-  /// At most one step per stage per cooldown: add a drop when the stage's mean per-drop rate is
-  /// above HW, drain one when it's below LW. No-op unless the job runs in autoscale mode.
+  /// Adds a drop when a stage's mean per-drop input rate is above HW, drains one when it's below
+  /// LW; one step at a time per stage, each sampled on fresh rates (see `RATE_WINDOW`). No-op
+  /// unless the job runs in autoscale mode.
   async fn autoscale(&self, job: &mut Job) {
     let Some(mode::Mode::Autoscale(Autoscale { lw, hw })) =
       job.spec.mode.as_ref().and_then(|m| m.mode.as_ref())
@@ -190,15 +236,20 @@ impl EyeServer {
     };
     let (lw, hw) = (*lw as f64, *hw as f64);
     for stage in 0..job.stateful.len() {
-      if job.stateful[stage] || job.scaled_at[stage].elapsed() < SCALE_COOLDOWN {
+      if job.stateful[stage] {
         continue;
       }
+      let fresh_after = job.scaled_at[stage] + RATE_WINDOW;
       let rates = job
         .drops
         .iter()
         .filter(|(_, d)| d.stage == Some(stage))
-        .map(|(&uuid, d)| (uuid, d.rate))
-        .collect::<Vec<_>>();
+        .map(|(&uuid, d)| d.rate.filter(|&(_, at)| at >= fresh_after).map(|(r, _)| (uuid, r)))
+        .collect::<Option<Vec<_>>>();
+      // a drop with no report since the last step: wait for it
+      let Some(rates) = rates.filter(|r| !r.is_empty()) else {
+        continue;
+      };
       let mean = rates.iter().map(|&(_, r)| r).sum::<f64>() / rates.len() as f64;
       let result = if mean > hw {
         tracing::info!("stage {stage} at {mean:.1} tuples/s/drop > hw {hw}; scaling up");
@@ -221,7 +272,7 @@ impl EyeServer {
       } else {
         continue;
       };
-      // Even a failed step waits out the cooldown, so a broken cell isn't hammered every report.
+      // Even a failed step waits for fresh rates, so a broken cell isn't hammered every report.
       job.scaled_at[stage] = Instant::now();
       if let Err(e) = result {
         tracing::error!("{}", e.message());
@@ -355,7 +406,7 @@ impl EyeServer {
         vm,
         pid: started.pid,
         audit_file: started.audit_file,
-        rate: 0.0,
+        rate: None,
       },
     );
     job.audit_task(if restart { "restarted" } else { "started" }, uuid);
@@ -427,7 +478,7 @@ impl EyeServer {
               vm,
               pid: started.pid,
               audit_file: started.audit_file,
-              rate: 0.0,
+              rate: None,
             },
           ))
         }
@@ -566,8 +617,41 @@ impl EyeServer {
   }
 }
 
+/// The framework's own flags in a stage's op_args, removed before the args reach the exe.
+#[derive(Default)]
+struct StageFlags {
+  stateful: bool,
+  partition_column: Option<u32>,
+}
+
+fn take_stage_flags(args: &mut Vec<String>) -> Result<StageFlags, Status> {
+  let mut flags = StageFlags::default();
+  let mut rest = Vec::with_capacity(args.len());
+  let mut words = std::mem::take(args).into_iter();
+  while let Some(word) = words.next() {
+    let column = if word == STATEFUL_FLAG {
+      flags.stateful = true;
+      continue;
+    } else if word == PARTITION_FLAG {
+      words.next()
+    } else if let Some(value) = word.strip_prefix(PARTITION_FLAG).and_then(|v| v.strip_prefix('=')) {
+      Some(value.to_owned())
+    } else {
+      rest.push(word);
+      continue;
+    };
+    let column = column
+      .and_then(|c| c.parse().ok())
+      .ok_or_else(|| Status::invalid_argument(format!("{PARTITION_FLAG} needs a column number")))?;
+    flags.partition_column = Some(column);
+  }
+  *args = rest;
+  Ok(flags)
+}
+
 fn build_topology(
   spec: &JobSpec,
+  partition_columns: &[Option<u32>],
   vms: impl IntoIterator<Item = u64>,
   source: Uuid,
   source_vm: u64,
@@ -592,10 +676,9 @@ fn build_topology(
     .copied()
     .filter(|&vm| vms.len() == 1 || vm != source_vm)
     .cycle();
-  let stages = spec
-    .stages
+  let stages = partition_columns
     .iter()
-    .map(|_| StageTopology {
+    .map(|&partition_column| StageTopology {
       drops: (0..spec.tasks_per_stage)
         .map(|_| Uuid::now_v7())
         .collect::<BTreeSet<_>>()
@@ -608,6 +691,7 @@ fn build_topology(
           vm,
         })
         .collect(),
+      partition_column,
     })
     .collect();
   Ok(Topology {
@@ -641,15 +725,13 @@ impl EyeService for EyeServer {
       .get(&source_vm)
       .cloned()
       .ok_or_else(|| Status::invalid_argument(format!("no cell on source vm {source_vm}")))?;
-    let stateful = spec
+    let flags = spec
       .stages
       .iter_mut()
-      .map(|stage| {
-        let len = stage.args.len();
-        stage.args.retain(|arg| arg != STATEFUL_FLAG);
-        stage.args.len() != len
-      })
-      .collect::<Vec<_>>();
+      .map(|stage| take_stage_flags(&mut stage.args))
+      .collect::<Result<Vec<_>, _>>()?;
+    let stateful = flags.iter().map(|f| f.stateful).collect::<Vec<_>>();
+    let partition_columns = flags.iter().map(|f| f.partition_column).collect::<Vec<_>>();
 
     let mut job = self.job.write().await;
     if job.is_some() {
@@ -665,8 +747,14 @@ impl EyeService for EyeServer {
     audit.log(format_args!("run starting: {command}"));
     let failed = |e: &Status| audit.log(format_args!("run failed to start: {}", e.message()));
     let source_uuid = Uuid::now_v7();
-    let topology = build_topology(&spec, self.cells.keys().copied(), source_uuid, source_vm)
-      .inspect_err(failed)?;
+    let topology = build_topology(
+      &spec,
+      &partition_columns,
+      self.cells.keys().copied(),
+      source_uuid,
+      source_vm,
+    )
+    .inspect_err(failed)?;
     let mut drops = self.spawn_drops(&spec, &topology).await.inspect_err(failed)?;
     let topology_last_len = topology.stages.last().map_or(0, |s| s.drops.len() as u64);
 
@@ -708,7 +796,7 @@ impl EyeService for EyeServer {
         vm: source_vm,
         pid: started.pid,
         audit_file: started.audit_file,
-        rate: 0.0,
+        rate: None,
       },
     );
     let new = Job {
@@ -721,6 +809,9 @@ impl EyeService for EyeServer {
       command,
       audit,
       next_output_task: topology_last_len,
+      idle_reports: HashMap::new(),
+      source_done: false,
+      ended: false,
     };
     let mut ids: Vec<_> = new.drops.keys().copied().collect();
     ids.sort_unstable_by_key(|u| new.drops[u].stage.map_or(0, |s| s + 1));
@@ -850,7 +941,14 @@ impl EyeService for EyeServer {
           d.vm, d.pid
         ));
       }
-      j.audit.log(format_args!("run ended (terminate_run): {}", j.command));
+      if j.ended {
+        j.audit.log(format_args!("run terminated (terminate_run): {}", j.command));
+      } else {
+        j.audit.log(format_args!(
+          "run ended (terminate_run, before all input was processed): {}",
+          j.command
+        ));
+      }
     } else {
       self.clear_cells().await;
     }
@@ -867,6 +965,8 @@ impl EyeService for EyeServer {
       vm,
       rates,
       rejections,
+      outstanding,
+      source_done,
     } = request.into_inner();
     let rates = rates
       .into_iter()
@@ -880,6 +980,8 @@ impl EyeService for EyeServer {
       vm,
       rates,
       rejections,
+      outstanding,
+      source_done,
     }) {
       Ok(()) => Ok(Response::new(())),
       // Reports are periodic and the next one supersedes this; dropping it beats stalling the cell.
@@ -936,5 +1038,37 @@ impl EyeService for EyeServer {
       }
     }
     Ok(Response::new(()))
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  fn args(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
+  }
+
+  #[test]
+  fn framework_flags_are_stripped() {
+    let mut a = args(&["2", "--partition-column", "2", "--stateful"]);
+    let flags = take_stage_flags(&mut a).unwrap();
+    assert_eq!(a, ["2"]);
+    assert!(flags.stateful);
+    assert_eq!(flags.partition_column, Some(2));
+
+    let mut a = args(&["--partition-column=5", "x"]);
+    assert_eq!(take_stage_flags(&mut a).unwrap().partition_column, Some(5));
+    assert_eq!(a, ["x"]);
+
+    let mut a = args(&["Bicycle"]);
+    let flags = take_stage_flags(&mut a).unwrap();
+    assert!(!flags.stateful && flags.partition_column.is_none());
+  }
+
+  #[test]
+  fn partition_flag_needs_a_number() {
+    assert!(take_stage_flags(&mut args(&["--partition-column"])).is_err());
+    assert!(take_stage_flags(&mut args(&["--partition-column", "x"])).is_err());
   }
 }

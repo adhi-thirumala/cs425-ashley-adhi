@@ -37,12 +37,12 @@ use crate::{
   drop_server::DDropServer,
   drops::{DropInfo, Drops, next_instance},
   durable_log::replay_log,
-  forwarder::forwarder,
+  forwarder::{ack_logger, forwarder},
   topology::Topo,
   source,
   types::{
     Alive, CellInfo, Cells, Done, DropSender, DropServerHandle, DropShared, Forward, InProgress,
-    Rejections, SharedMode,
+    Outstanding, Rejections, SharedMode,
   },
 };
 
@@ -113,20 +113,37 @@ impl DCellServer {
     let eye = connect_eye(&machines, info.leader, info.eye_port).await?;
     let alive: Alive = dkvs.ring().values().copied().collect();
     let done = Done::default();
+    let outstanding = Outstanding::default();
+    let (acked, acked_rx) = mpsc::unbounded_channel();
+    tokio::spawn(ack_logger(acked_rx, dkvs.clone(), alive.clone(), info.batch));
     let (forward, forward_rx) = mpsc::channel(1024);
     tokio::spawn(forwarder(
       forward_rx,
       topology.clone(),
       cells,
+      outstanding.clone(),
+      acked,
     ));
 
     let drops = Arc::new(RwLock::new(Drops::default()));
     let rejections = Rejections::default();
+    let shared = DropShared {
+      in_progress: InProgress::default(),
+      forward,
+      outstanding,
+      source_done: Default::default(),
+      mode,
+      dkvs,
+      alive,
+      done,
+      batch: info.batch,
+    };
     tokio::spawn(report_rates(
       drops.clone(),
       u64::from(info.vm),
       eye.clone(),
       rejections.clone(),
+      shared.clone(),
     ));
 
     Ok(Self {
@@ -136,14 +153,7 @@ impl DCellServer {
       upstreams: Mutex::new(JoinSet::new()),
       eye,
       rejections,
-      shared: DropShared {
-        in_progress: InProgress::default(),
-        forward,
-        mode,
-        dkvs,
-        alive,
-        done,
-      },
+      shared,
     })
   }
 }
@@ -187,6 +197,10 @@ async fn finish_drain(id: Uuid, info: DropInfo, in_progress: InProgress) {
   in_progress.lock().unwrap().remove(&id);
 }
 
+/// how long a dead drop's last flush (its pending log + outputs) may take before the cell moves
+/// on anyway; DKVS is always up, so this only bounds a stuck put
+const FLUSH_WAIT: Duration = Duration::from_secs(10);
+
 async fn watch_drop(
   id: Uuid,
   instance: u64,
@@ -194,9 +208,10 @@ async fn watch_drop(
   pid: u32,
   mut child: Child,
   server: DropServerHandle,
+  flushed: oneshot::Receiver<()>,
   kill: oneshot::Receiver<()>,
   drops: Arc<RwLock<Drops>>,
-  in_progress: InProgress,
+  shared: DropShared,
   mut eye: EyeServiceClient<Channel>,
   audit: Arc<Audit>,
 ) {
@@ -218,9 +233,21 @@ async fn watch_drop(
 
   server.abort();
   let _ = server.await;
+  // the run's last batch (whatever the drop sent before exiting) is logged and forwarded before
+  // anyone restarts it: a restarted run must find it in DKVS and be the log's only writer
+  if tokio::time::timeout(FLUSH_WAIT, flushed).await.is_err() {
+    log(&format!("drop {id}'s last flush didn't finish in {FLUSH_WAIT:?}"));
+  }
   if owns_socket {
     let _ = tokio::fs::remove_file(socket_path(&id)).await;
-    in_progress.lock().unwrap().remove(&id);
+    shared.in_progress.lock().unwrap().remove(&id);
+  }
+  // exactly-once: the outputs this run still owes the next stage are in its DKVS log; the
+  // restarted run resends the unacked ones from there, not this cell
+  if matches!(**shared.mode.load(), Mode::ExactlyOnce(()))
+    && shared.forward.send(Forward::Forget(id)).await.is_err()
+  {
+    log("forwarder gone");
   }
 
   if died {
@@ -249,16 +276,19 @@ async fn watch_drop(
 
 const RATE_PERIOD: Duration = Duration::from_secs(1);
 
-/// every RATE_PERIOD, reports each local drop's input rate (tuples/sec), and the duplicates
-/// rejected since the last report, to the eye
+/// every RATE_PERIOD, reports to the eye each local drop's input rate (tuples/sec), the
+/// duplicates rejected since the last report, and how much work the cell still has outstanding
+/// (the eye ends the run once that's 0 everywhere and the source is done)
 async fn report_rates(
   drops: Arc<RwLock<Drops>>,
   vm: u64,
   mut eye: EyeServiceClient<Channel>,
   rejections: Rejections,
+  shared: DropShared,
 ) {
   let mut tick = tokio::time::interval(RATE_PERIOD);
   let mut last = Instant::now();
+  let mut was_busy = false;
   loop {
     tick.tick().await;
     let now = Instant::now();
@@ -280,13 +310,21 @@ async fn report_rates(
       })
       .collect();
     let rejections = std::mem::take(&mut *rejections.lock().unwrap());
-    if rates.is_empty() && rejections.is_empty() {
+    let in_progress: usize = shared.in_progress.lock().unwrap().values().map(|m| m.len()).sum();
+    let outstanding =
+      in_progress as u64 + shared.outstanding.load(std::sync::atomic::Ordering::Relaxed);
+    let busy = outstanding > 0;
+    // one more report after going idle, so the eye doesn't keep this cell's last busy report
+    if rates.is_empty() && rejections.is_empty() && !busy && !was_busy {
       continue;
     }
+    was_busy = busy;
     let request = ReportRatesRequest {
       vm,
       rates,
       rejections,
+      outstanding,
+      source_done: shared.source_done.load(std::sync::atomic::Ordering::Relaxed),
     };
     if let Err(e) = eye.report_rates(request).await {
       log(&format!("failed to report rates: {e}"));
@@ -303,6 +341,8 @@ fn get_uuid(drop_id: DropId) -> Result<Uuid, Status> {
 
 struct NewDrop {
   server: DropServerHandle,
+  /// resolves once the run's last batch is flushed
+  flushed: oneshot::Receiver<()>,
   child: Child,
   sender: DropSender,
   started: DropStarted,
@@ -316,6 +356,7 @@ async fn create_drop(
   mode: Mode,
   shared: DropShared,
   final_output: Option<(String, u64)>,
+  log_batches: u64,
 ) -> Result<NewDrop, Status> {
   let audit = Arc::new(
     Audit::create(&format!("task_{id}")).map_err(|e| Status::internal(format!("can't create audit trail: {e}")))?,
@@ -327,6 +368,7 @@ async fn create_drop(
     Err(e) => return Err(e.into()),
   }
   let (sender, receiver) = mpsc::channel(128);
+  let (flushed_tx, flushed) = oneshot::channel();
 
   let drop_server = tokio::spawn(
     Server::builder()
@@ -337,6 +379,8 @@ async fn create_drop(
         shared,
         audit.clone(),
         final_output,
+        log_batches,
+        flushed_tx,
       )))
       .serve_with_incoming(UnixListenerStream::new(UnixListener::bind(&socket_path)?)),
   );
@@ -366,6 +410,7 @@ async fn create_drop(
 
   Ok(NewDrop {
     server: drop_server,
+    flushed,
     child,
     sender,
     started: DropStarted {
@@ -412,12 +457,13 @@ impl CellService for DCellServer {
     }
 
     let replayed = replay_log(&id, &self.shared.dkvs, &self.shared.alive).await?;
-    let replayed_count = replayed.len();
-    self.shared.done.lock().unwrap().entry(id).or_default().extend(replayed);
+    let replayed_count = replayed.done.len();
+    self.shared.done.lock().unwrap().entry(id).or_default().extend(replayed.done);
 
     let (exe, args) = (stage.exe.clone(), stage.args.clone());
     let NewDrop {
       server,
+      flushed,
       child,
       sender,
       started,
@@ -431,15 +477,17 @@ impl CellService for DCellServer {
       info
         .final_output
         .map(|f| (f.dkvs_dest_file, f.output_task)),
+      replayed.log_batches,
     )
       .await
       .map_err(|e| Status::internal(format!("Failed to start drop: {e}")))?;
     audit.log(format_args!(
-      "task {} {id}: vm {} pid {} op_exe {exe:?} args {args:?} mode {mode}; {replayed_count} \
-       processed inputs replayed from its DKVS log",
+      "task {} {id}: vm {} pid {} op_exe {exe:?} args {args:?} mode {mode}; replayed from its \
+       DKVS log: {replayed_count} processed inputs, {} outputs not yet acked (resending)",
       if info.restart { "restarted" } else { "started" },
       self.info.vm,
       started.pid,
+      replayed.unacked.len(),
     ));
     let feeder = source.map(|(lines, spec)| {
       tokio::spawn(source::feed(
@@ -448,6 +496,7 @@ impl CellService for DCellServer {
         sender.clone(),
         id,
         self.shared.in_progress.clone(),
+        self.shared.source_done.clone(),
       ))
     });
 
@@ -464,9 +513,10 @@ impl CellService for DCellServer {
       started.pid,
       child,
       server,
+      flushed,
       kill_rx,
       self.drops.clone(),
-      self.shared.in_progress.clone(),
+      self.shared.clone(),
       self.eye.clone(),
       audit.clone(),
     ));
@@ -482,6 +532,13 @@ impl CellService for DCellServer {
         audit,
       },
     );
+    drop(drops);
+
+    // the outputs an earlier run logged but the next stage never acked; the next stage rejects
+    // any it did process (as duplicates) and acks them
+    if !self.shared.forward(id, next_stage, replayed.unacked).await {
+      log("forwarder gone");
+    }
 
     Ok(started.into())
   }
@@ -551,6 +608,10 @@ impl CellService for DCellServer {
       .topology
       .store(Arc::new(Topo::new(Topology::default())));
     self.shared.mode.store(Arc::new(Mode::Plain(())));
+    self
+      .shared
+      .source_done
+      .store(false, std::sync::atomic::Ordering::Relaxed);
 
     if self.shared.forward.send(Forward::Reset).await.is_err() {
       log("forwarder gone");

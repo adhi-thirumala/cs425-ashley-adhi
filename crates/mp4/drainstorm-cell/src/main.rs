@@ -10,12 +10,16 @@ mod forwarder;
 use std::{
   net::{Ipv4Addr, SocketAddr},
   path::PathBuf,
+  time::Duration,
 };
 
 use clap::Parser;
 use drainstorm_shared::cell_service_server::CellServiceServer;
 
-use crate::{cell_server::DCellServer, types::CellInfo};
+use crate::{
+  cell_server::DCellServer,
+  types::{BatchConfig, CellInfo},
+};
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -38,6 +42,14 @@ struct Args {
   /// Port the eye's EyeService listens on (the eye's --port).
   #[arg(long, default_value_t = 6768)]
   eye_port: u16,
+
+  /// Max processed tuples per DKVS write (durable log, final output, acks); 1 = no batching.
+  #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u64).range(1..))]
+  batch_size: u64,
+
+  /// Max milliseconds a processed tuple waits for its batch to be written to DKVS.
+  #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u64).range(1..))]
+  batch_ms: u64,
 }
 
 #[tokio::main]
@@ -52,6 +64,10 @@ async fn main() -> anyhow::Result<()> {
     cell_port: args.cell_port,
     leader: args.leader,
     eye_port: args.eye_port,
+    batch: BatchConfig {
+      max_entries: args.batch_size as usize,
+      max_delay: Duration::from_millis(args.batch_ms),
+    },
   })
   .await?;
   tracing::info!("cell {vm} serving on port {port}");

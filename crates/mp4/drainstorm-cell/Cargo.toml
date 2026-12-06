@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow.workspace = true
 arc-swap.workspace = true
+bytes.workspace = true
 clap.workspace = true
 dkvs-client.workspace = true
 dgroup-member.workspace = true

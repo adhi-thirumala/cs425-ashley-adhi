@@ -16,9 +16,11 @@ use drainstorm_shared::{
 /// Chunks fetched concurrently per DKVS round trip when reassembling a chunked value.
 const CHUNK_WINDOW: u64 = 8;
 
-/// DKVS key of chunk `n` of a drop's log: `<drop_uuid>#LOG#<n>`, `n` counting up from 0.
-fn log_chunk_key(id: &Uuid, n: u64) -> String {
-  format!("{id}#LOG#{n}")
+/// DKVS key of batch `n` of a drop's log, `n` counting up from 0: `<drop_uuid>#LOG#<n>` holds its
+/// processed inputs (`P`) and the outputs it sent on (`O`), `<drop_uuid>#ACK#<n>` the outputs the
+/// next stage acked (`A`).
+fn log_chunk_key(id: &Uuid, part: &str, n: u64) -> String {
+  format!("{id}#{part}#{n}")
 }
 
 /// DKVS key of chunk `n` written by final-stage task `task`: `<dest_file>#<task>#<n>`, both
@@ -210,13 +212,15 @@ impl DrainstormEye {
       .await?
       .into_inner();
     let id = Uuid::from_slice(&id.uuid)?;
-    let chunks = self.read_chunks(|n| log_chunk_key(&id, n)).await?;
-    let log = chunks.concat();
-    fs::write(&filename, &log).await?;
+    let log = self.read_chunks(|n| log_chunk_key(&id, "LOG", n)).await?;
+    let acks = self.read_chunks(|n| log_chunk_key(&id, "ACK", n)).await?;
+    let text = [log.concat(), acks.concat()].concat();
+    fs::write(&filename, &text).await?;
     Ok(format!(
-      "wrote {} bytes ({} chunks) of drop {id}'s log to {}",
+      "wrote {} bytes ({} log + {} ack batches) of drop {id}'s log to {}",
+      text.len(),
       log.len(),
-      chunks.len(),
+      acks.len(),
       filename.display()
     ))
   }
