@@ -3,10 +3,12 @@ mod server;
 use std::{
   net::{Ipv4Addr, SocketAddr},
   path::PathBuf,
+  sync::Arc,
 };
 
 use clap::Parser;
 use drainstorm_shared::eye_service_server::EyeServiceServer;
+use tokio::sync::mpsc;
 
 use crate::server::EyeServer;
 
@@ -28,9 +30,14 @@ struct Args {
 async fn main() -> anyhow::Result<()> {
   let args = Args::parse();
   let machines = dshared::into_machines(&args.machines).await?;
-  let eye = EyeServer::new(&machines, args.cell_port).await?;
+  let (rates_tx, rates_rx) = mpsc::channel(64);
+  let eye = Arc::new(EyeServer::new(&machines, args.cell_port, rates_tx).await?);
+  tokio::spawn({
+    let eye = eye.clone();
+    async move { eye.resource_manager(rates_rx).await }
+  });
   dshared::grpc::server()
-    .add_service(EyeServiceServer::new(eye))
+    .add_service(EyeServiceServer::from_arc(eye))
     .serve(SocketAddr::from((Ipv4Addr::UNSPECIFIED, args.port)))
     .await?;
   Ok(())
