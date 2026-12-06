@@ -676,12 +676,15 @@ dependencies = [
  "anyhow",
  "dkvs-client",
  "drainstorm-shared",
+ "hyper-util",
  "prost",
  "prost-types",
  "tokio",
  "tokio-stream",
  "tonic",
  "tonic-prost",
+ "tower",
+ "uuid",
 ]
 
 [[package]]
@@ -712,6 +715,7 @@ name = "drainstorm-repl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "clap",
  "dkvs-client",
  "drainstorm-shared",
@@ -719,7 +723,9 @@ dependencies = [
  "local-ip-address",
  "shlex 2.0.1",
  "tokio",
+ "toml",
  "tonic",
+ "uuid",
 ]
 
 [[package]]

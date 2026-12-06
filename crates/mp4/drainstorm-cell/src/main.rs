@@ -4,6 +4,7 @@ mod drop_server;
 mod durable_log;
 mod topology;
 mod drops;
+mod source;
 mod forwarder;
 
 #[tokio::main]

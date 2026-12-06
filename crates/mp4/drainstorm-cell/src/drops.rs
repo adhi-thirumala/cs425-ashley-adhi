@@ -13,6 +13,8 @@ pub struct DropInfo {
   pub kill: oneshot::Sender<()>,
   pub watcher: JoinHandle<()>,
   pub instance: u64,
+  /// Source drop only: the task feeding it lines from the input file.
+  pub feeder: Option<JoinHandle<()>>,
 }
 
 pub fn next_instance() -> u64 {

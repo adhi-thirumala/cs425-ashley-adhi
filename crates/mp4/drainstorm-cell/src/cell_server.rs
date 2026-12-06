@@ -3,6 +3,7 @@ use std::{
   sync::{Arc, Mutex},
   time::Duration,
 };
+use drainstorm_drop::socket_path;
 
 use arc_swap::ArcSwap;
 use drainstorm_shared::eye_service_client::EyeServiceClient;
@@ -36,6 +37,7 @@ use crate::{
   durable_log::replay_log,
   forwarder::forwarder,
   topology::Topo,
+  source,
   types::{
     Alive, CellInfo, Cells, Done, DropSender, DropServerHandle, DropShared, Forward, InProgress,
     SharedMode,
@@ -140,11 +142,10 @@ impl DCellServer {
   }
 }
 
-fn socket_path(id: &Uuid) -> String {
-  format!("/tmp/drainstorm_drop_{id}.sock")
-}
-
 async fn teardown_drop(info: DropInfo) {
+  if let Some(feeder) = info.feeder {
+    feeder.abort();
+  }
   let _ = info.kill.send(());
   let _ = info.watcher.await;
 }
@@ -239,10 +240,9 @@ async fn create_drop(
       .serve_with_incoming(UnixListenerStream::new(UnixListener::bind(&socket_path)?)),
   );
 
-  // tuples sent before the drop connects just wait in the channel
-  // actually run client with exe, mode, and id as args
   let mut child = match Command::new(&stage.exe)
     .args([mode.to_string(), id.to_string()])
+    .args(&stage.args)
     .spawn()
   {
     Ok(child) => child,
@@ -293,6 +293,11 @@ impl CellService for DCellServer {
     let topology = info
       .topology
       .ok_or_else(|| Status::invalid_argument("Missing topology"))?;
+    // opened before spawning so a bad path fails start_job instead of a background task
+    let source = match info.source {
+      Some(spec) => Some((source::open(&spec.file).await?, spec)),
+      None => None,
+    };
 
     let old = self.drops.write().await.remove(&id);
     if let Some(old) = old {
@@ -312,6 +317,15 @@ impl CellService for DCellServer {
     } = create_drop(id, stage, mode.clone(), self.shared.clone())
       .await
       .map_err(|e| Status::internal(format!("Failed to start drop: {e}")))?;
+    let feeder = source.map(|(lines, spec)| {
+      tokio::spawn(source::feed(
+        spec,
+        lines,
+        sender.clone(),
+        id,
+        self.shared.in_progress.clone(),
+      ))
+    });
 
     self.topology.store(Arc::new(Topo::new(topology)));
     self.shared.mode.store(Arc::new(mode));
@@ -336,6 +350,7 @@ impl CellService for DCellServer {
         kill,
         watcher,
         instance,
+        feeder,
       },
     );
 

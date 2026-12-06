@@ -7,9 +7,13 @@ edition = "2024"
 anyhow.workspace = true
 dkvs-client.workspace = true
 drainstorm-shared.workspace = true
+hyper-util.workspace = true
 prost.workspace = true
 prost-types.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 tokio-stream = "0.1.19"
 tonic.workspace = true
 tonic-prost.workspace = true
+tower = { workspace = true, features = ["util"] }
+uuid.workspace = true
+

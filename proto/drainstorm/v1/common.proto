@@ -8,7 +8,8 @@ message DropId {
   bytes uuid = 1; // 16 bytes
 }
 
-// Deterministic: source line number, then output index at each stage, e.g. [42, 1, 0].
+// Deterministic: source line number, then this tuple's output index at each stage (the source
+// itself adds none), e.g. [42, 1, 0] is line 42 -> stage 0's 2nd output -> stage 1's 1st output.
 message TupleId {
   repeated uint64 path = 1;
 }
@@ -50,4 +51,6 @@ message StageTopology {
 message Topology {
   uint64 version = 1;
   repeated StageTopology stages = 2;
+  // Not part of any stage; its output routes to stages[0].
+  DropLocation source = 3;
 }
