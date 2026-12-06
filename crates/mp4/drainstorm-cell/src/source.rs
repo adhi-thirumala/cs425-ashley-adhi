@@ -2,7 +2,13 @@
 //! line into the source drop, an identity operator, so the source stays stateless like every
 //! other drop: the cell owns its rate, its progress (via acks), and later its durable log.
 
-use std::time::Duration;
+use std::{
+  sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+  },
+  time::Duration,
+};
 
 use drainstorm_shared::{SourceSpec, ToDrop, Tuple, TupleId, to_drop};
 use tokio::{
@@ -30,13 +36,14 @@ pub async fn open(file: &str) -> Result<SourceLines, Status> {
 }
 
 /// Line `n` becomes tuple id `[n]`, key `<file>:<n>`, value the line. `rate` caps tuples/sec;
-/// unset or 0 means unthrottled.
+/// unset or 0 means unthrottled. Sets `done` once every line is read and acked.
 pub async fn feed(
   spec: SourceSpec,
   mut lines: SourceLines,
   drop: DropSender,
   id: Uuid,
   in_progress: InProgress,
+  done: Arc<AtomicBool>,
 ) {
   let mut ticker = spec.rate.filter(|&r| r > 0).map(|r| {
     let mut t = time::interval(Duration::from_secs_f64(1.0 / r as f64));
@@ -93,6 +100,7 @@ pub async fn feed(
     acks.recv().await;
     in_flight -= 1;
   }
+  done.store(true, Ordering::Relaxed);
 }
 
 /// everything logged here is something going wrong (or about to), so warn

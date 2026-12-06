@@ -43,9 +43,11 @@ message DropLocation {
   uint64 vm = 2;
 }
 
-// drops sorted by uuid; routing picks drops[hash(key) % drops.len()].
+// drops sorted by uuid; routing picks drops[hash(k) % drops.len()], where k is the tuple's key,
+// or CSV column `partition_column` of its value when set (the stage's `--partition-column N`).
 message StageTopology {
   repeated DropLocation drops = 1;
+  optional uint32 partition_column = 2;
 }
 
 message Topology {

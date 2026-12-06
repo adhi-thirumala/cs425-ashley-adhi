@@ -1,5 +1,5 @@
 use crate::{
-  constants::QUERY_DURATION,
+  constants::{MAX_VALUE_SIZE, QUERY_DURATION},
   error::{DKVSError, NodeError, NodeResult, Op, Result},
   kv::{
     self, Entry, GetRequest, GetResponse, ModeRequest, MultiPutRequest, PutRequest,
@@ -173,6 +173,12 @@ impl Client {
   }
 
   pub async fn put(&self, k: String, v: Bytes, alive: &[Member]) -> Result<Vec<Member>> {
+    if v.len() > MAX_VALUE_SIZE {
+      return Err(DKVSError::ValueTooLarge {
+        size: v.len(),
+        max: MAX_VALUE_SIZE,
+      });
+    }
     let timestamp = match self.consistency() {
       // if not existent - just use empty file and timestamp zero
       Consistency::Strong => {

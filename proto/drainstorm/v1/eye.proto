@@ -69,6 +69,11 @@ message ReportRatesRequest {
   repeated DropRate rates = 2;
   // Duplicates rejected (exactly-once) since the last report, for the leader's audit trail.
   repeated Rejection rejections = 3;
+  // Tuples this cell still owes work on: inputs its drops haven't finished, plus outputs not yet
+  // acked downstream. The run has ended once the source is done and every cell reports 0.
+  uint64 outstanding = 4;
+  // The source on this cell has read its whole input and had every line acked.
+  bool source_done = 5;
 }
 
 message Rejection {
