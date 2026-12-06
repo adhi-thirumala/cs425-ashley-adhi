@@ -1,14 +1,23 @@
-use std::collections::HashMap;
+use std::{
+  collections::HashMap,
+  sync::atomic::{AtomicU64, Ordering},
+};
 
-use tokio::{process::Child, task::JoinHandle};
+use tokio::{sync::oneshot, task::JoinHandle};
 use uuid::Uuid;
 
 use crate::types::DropSender;
 
 pub struct DropInfo {
-  pub server: JoinHandle<Result<(), tonic::transport::Error>>,
-  pub child: Child, 
   pub sender: DropSender,
+  pub kill: oneshot::Sender<()>,
+  pub watcher: JoinHandle<()>,
+  pub instance: u64,
+}
+
+pub fn next_instance() -> u64 {
+  static NEXT: AtomicU64 = AtomicU64::new(0);
+  NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Default)]
@@ -23,6 +32,15 @@ impl Drops {
 
   pub fn remove(&mut self, id: &Uuid) -> Option<DropInfo> {
     self.drops.remove(id)
+  }
+
+  pub fn remove_instance(&mut self, id: &Uuid, instance: u64) -> bool {
+    if self.drops.get(id).is_some_and(|info| info.instance == instance) {
+      self.drops.remove(id);
+      true
+    } else {
+      false
+    }
   }
 
   pub fn take_all(&mut self) -> Vec<(Uuid, DropInfo)> {

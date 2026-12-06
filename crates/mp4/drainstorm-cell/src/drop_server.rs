@@ -1,34 +1,30 @@
 use std::sync::Mutex;
 
 use drainstorm_shared::{
-  Ack, AckStatus, FromDrop, Output, ToDrop, Tuple, TupleId, drop_service_server::DropService,
-  from_drop,
+  Ack, AckStatus, FromDrop, Output, ToDrop, drop_service_server::DropService, from_drop,
+  mode::Mode,
 };
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::{Request, Response, Status, Streaming};
 use uuid::Uuid;
 
-use crate::types::{DropReceiver, Forward, ForwardSender, PendingAcks};
+use crate::{
+  durable_log::LogWriter,
+  types::{DropReceiver, DropShared, Forward},
+};
 
 pub struct DDropServer {
   id: Uuid,
   receiver: Mutex<Option<DropReceiver>>,
-  pending_acks: PendingAcks,
-  forward: ForwardSender,
+  shared: DropShared,
 }
 
 impl DDropServer {
-  pub fn new(
-    id: Uuid,
-    receiver: DropReceiver,
-    pending_acks: PendingAcks,
-    forward: ForwardSender,
-  ) -> Self {
+  pub fn new(id: Uuid, receiver: DropReceiver, shared: DropShared) -> Self {
     Self {
       id,
       receiver: Mutex::new(Some(receiver)),
-      pending_acks,
-      forward,
+      shared,
     }
   }
 }
@@ -40,8 +36,6 @@ impl DropService for DDropServer {
     &self,
     request: Request<Streaming<FromDrop>>,
   ) -> Result<Response<Self::RunStream>, Status> {
-    let from_drop = request.into_inner();
-
     let receiver = self
       .receiver
       .lock()
@@ -51,37 +45,51 @@ impl DropService for DDropServer {
 
     tokio::spawn(handle_from_drop(
       self.id,
-      from_drop,
-      self.pending_acks.clone(),
-      self.forward.clone(),
+      request.into_inner(),
+      self.shared.clone(),
+      LogWriter::new(self.id, self.shared.dkvs.clone(), &self.shared.alive),
     ));
 
-    Ok(ReceiverStream::new(receiver).into())  // such that the cell sends directly to the drop
+    Ok(ReceiverStream::new(receiver).into())
   }
 }
 
 async fn handle_from_drop(
   id: Uuid,
   mut from_drop: Streaming<FromDrop>,
-  pending_acks: PendingAcks,
-  forward: ForwardSender,
+  shared: DropShared,
+  mut log: LogWriter,
 ) {
+  let DropShared { in_progress, forward, mode, done, .. } = shared;
   while let Some(msg) = from_drop.next().await {
     let Ok(msg) = msg else {
-      log("drop stream failed");
+      log_msg("drop stream failed");
       break;
     };
 
     match msg.msg {
       Some(from_drop::Msg::Output(Output { input, tuples })) => {
         let Some(input) = input else {
-          log("output missing input id");
+          log_msg("output missing input id");
           continue;
         };
 
-        durably_log(&input, &tuples).await;
+        // order matters: log + mark done before acking, so upstream only stops resending
+        // once the input is recorded. done is marked before leaving in_progress, so
+        // handle_from_cell (which checks in_progress, then done) always sees one of them
+        if matches!(**mode.load(), Mode::ExactlyOnce(())) {
+          if let Err(e) = log.append(&input.path).await {
+            // still done in memory (the cell never fails); only a restart elsewhere loses it
+            log_msg(&format!("failed to durably log input: {e}"));
+          }
+          done.lock().unwrap().entry(id).or_default().insert(input.path.clone());
+        }
 
-        let ack_tx = pending_acks.lock().unwrap().remove(&input.path);
+        let ack_tx = in_progress
+          .lock()
+          .unwrap()
+          .get_mut(&id)
+          .and_then(|this_drop| this_drop.remove(&input.path));
         match ack_tx {
           Some(ack_tx) => {
             let ack = Ack {
@@ -89,31 +97,24 @@ async fn handle_from_drop(
               status: AckStatus::Ok as i32,
             };
             if ack_tx.send(Ok(ack)).await.is_err() {
-              log("upstream ack stream closed");
+              log_msg("upstream ack stream closed");
             }
           }
-          None => log("no pending ack for input"),
+          None => log_msg("no pending ack for input"),
         }
 
-        for tuple in tuples {
-          if forward.send(Forward::Output { from: id, tuple }).await.is_err() {
-            log("forwarder gone");
-            return;
-          }
+        if tuples.is_empty() {
+          continue;
+        }
+        if forward.send(Forward::Output { from: id, tuples }).await.is_err() {
+          log_msg("forwarder gone");
+          return;
         }
       }
       Some(from_drop::Msg::Ack(_)) => {}
-      None => log("empty FromDrop"),
+      None => log_msg("empty FromDrop"),
     }
   }
 }
 
-/// stub: persist (input id, outputs) so they survive a crash, e.g. via dkvs
-// TODO(later): the cell owns durable logs on behalf of its drops (drops are stateless).
-//   - one log per drop (keyed by DropId), holding processed input ids + their outputs
-//   - on drop (re)start, the cell replays its log: skip inputs already processed,
-//     re-forward logged outputs that weren't acked downstream
-//   - exactly-once dedup in feed_tuples checks this log before handing a tuple to the drop
-async fn durably_log(input: &TupleId, outputs: &[Tuple]) {}
-
-fn log(msg: &str) {}
+fn log_msg(msg: &str) {}

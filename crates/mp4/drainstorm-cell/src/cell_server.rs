@@ -1,9 +1,11 @@
 use std::{
-  path::Path,
+  net::SocketAddr,
   sync::{Arc, Mutex},
+  time::Duration,
 };
 
 use arc_swap::ArcSwap;
+use drainstorm_shared::eye_service_client::EyeServiceClient;
 use drainstorm_shared::{
   Ack, AckStatus, DropId, DropSpec, DropStarted, ProcessRequest, Stage, ToDrop, Topology,
   cell_service_client::CellServiceClient,
@@ -14,8 +16,8 @@ use drainstorm_shared::{
 };
 use tokio::{
   net::UnixListener,
-  process::Command,
-  sync::{RwLock, mpsc},
+  process::{Child, Command},
+  sync::{RwLock, mpsc, oneshot},
   task::JoinSet,
 };
 use tokio_stream::{
@@ -24,17 +26,24 @@ use tokio_stream::{
 };
 use tonic::{
   Request, Response, Status, Streaming,
-  transport::Server,
+  transport::{Channel, Server},
 };
 use uuid::Uuid;
 
 use crate::{
   drop_server::DDropServer,
-  drops::{DropInfo, Drops},
+  drops::{DropInfo, Drops, next_instance},
+  durable_log::replay_log,
   forwarder::forwarder,
   topology::Topo,
-  types::{CellInfo, Cells, Forward, ForwardSender, PendingAcks},
+  types::{
+    Alive, CellInfo, Cells, Done, DropSender, DropServerHandle, DropShared, Forward, InProgress,
+    SharedMode,
+  },
 };
+
+use dkvs_client::{Client, Consistency, Options, new_ring};
+use local_ip_address::local_ip;
 
 async fn connect_cells(machines: &[dshared::Machine], cell_port: u16) -> anyhow::Result<Cells> {
   Ok(
@@ -46,14 +55,40 @@ async fn connect_cells(machines: &[dshared::Machine], cell_port: u16) -> anyhow:
   )
 }
 
+async fn connect_eye(
+  machines: &[dshared::Machine],
+  leader: u64,
+  eye_port: u16,
+) -> anyhow::Result<EyeServiceClient<Channel>> {
+  Ok(EyeServiceClient::new(
+    dshared::grpc::lazy_channels(
+      std::slice::from_ref(
+        machines
+          .iter()
+          .find(|m| u64::from(m.machine_number) == leader)
+          .ok_or_else(|| anyhow::anyhow!("leader vm {leader} not in machines file"))?,
+      ),
+      eye_port,
+      |e| e,
+    )
+    .await?
+    .remove(&leader)
+    .ok_or_else(|| anyhow::anyhow!("could not resolve leader vm {leader}"))?,
+  ))
+}
+
 pub struct DCellServer {
   topology: Arc<ArcSwap<Topo>>,
   drops: Arc<RwLock<Drops>>,
   info: CellInfo,
-  pending_acks: PendingAcks, 
-  forward: ForwardSender,
-  streams: Mutex<JoinSet<()>>,
-  // rate tracking
+  shared: DropShared,
+  upstreams: Mutex<JoinSet<()>>,
+  eye: EyeServiceClient<Channel>,
+  // rate tracking on input rate
+  // shared value - might need multiple per drop, maintaining the value in the cell
+  // add on every tuple
+  // every one second swap it with zero
+  // and i guess report to the eye?
 }
 
 impl DCellServer {
@@ -61,17 +96,46 @@ impl DCellServer {
     let machines = dshared::into_machines(&info.machines).await?;
     let cells = connect_cells(&machines, info.cell_port).await?;
 
+    let (ring, _) = new_ring(&info.machines).await?;
+    let dkvs: Client = Client::new(
+      ring,
+      Options {
+        replication: 3,
+        r: 2,
+        w: 2,
+        consistency: Consistency::Strong,
+        addr: SocketAddr::new(local_ip()?, info.cell_port),
+      },
+    )?;
+
     let topology = Arc::new(ArcSwap::from_pointee(Topo::new(Topology::default())));
+    let mode = Arc::new(ArcSwap::from_pointee(Mode::Plain(())));
+    let eye = connect_eye(&machines, info.leader, info.eye_port).await?;
+    let alive: Alive = dkvs.ring().values().copied().collect();
+    let done = Done::default();
     let (forward, forward_rx) = mpsc::channel(1024);
-    tokio::spawn(forwarder(forward_rx, topology.clone(), cells));
+    tokio::spawn(forwarder(
+      forward_rx,
+      topology.clone(),
+      cells,
+      dkvs.clone(),
+      alive.clone(),
+    ));
 
     Ok(Self {
       topology,
       drops: Arc::new(RwLock::new(Drops::default())),
       info,
-      pending_acks: PendingAcks::default(),
-      forward,
-      streams: Mutex::new(JoinSet::new()),
+      upstreams: Mutex::new(JoinSet::new()),
+      eye,
+      shared: DropShared {
+        in_progress: InProgress::default(),
+        forward,
+        mode,
+        dkvs,
+        alive,
+        done,
+      },
     })
   }
 }
@@ -80,12 +144,62 @@ fn socket_path(id: &Uuid) -> String {
   format!("/tmp/drainstorm_drop_{id}.sock")
 }
 
-async fn teardown_drop(id: &Uuid, mut info: DropInfo) -> std::io::Result<()> {
-  info.server.abort();
-  let _ = info.server.await;
-  info.child.kill().await?;
-  let _ = tokio::fs::remove_file(socket_path(id)).await;
-  Ok(())
+async fn teardown_drop(info: DropInfo) {
+  let _ = info.kill.send(());
+  let _ = info.watcher.await;
+}
+
+async fn watch_drop(
+  id: Uuid,
+  instance: u64,
+  mut child: Child,
+  server: DropServerHandle,
+  kill: oneshot::Receiver<()>,
+  drops: Arc<RwLock<Drops>>,
+  in_progress: InProgress,
+  mut eye: EyeServiceClient<Channel>,
+) {
+  let died = tokio::select! {
+    _ = kill => {
+      if let Err(e) = child.kill().await {
+        log(&format!("failed to kill drop {id}: {e}"));
+      }
+      false
+    }
+    status = child.wait() => {
+      log(&format!("drop {id} exited on its own: {status:?}"));
+      true
+    }
+  };
+
+  let owns_socket = !died || drops.write().await.remove_instance(&id, instance);
+
+  server.abort();
+  let _ = server.await;
+  if owns_socket {
+    let _ = tokio::fs::remove_file(socket_path(&id)).await;
+    in_progress.lock().unwrap().remove(&id);
+  }
+
+  if died {
+    // TODO: check the eye's task_died is idempotent
+    let mut backoff = Duration::from_millis(100);
+    loop {
+      let request = Request::new(DropId {
+        uuid: id.as_bytes().to_vec(),
+      });
+      match eye.task_died(request).await {
+        Ok(_) => break,
+        Err(e) => {
+          log(&format!(
+            "telling eye drop {id} died failed: {e}; retrying in {backoff:?}"
+          ));
+          tokio::time::sleep(backoff).await;
+          backoff = (backoff * 2).min(Duration::from_secs(2));
+        }
+      }
+    }
+  }
 }
 
 fn get_uuid(drop_id: DropId) -> Result<Uuid, Status> {
@@ -95,24 +209,34 @@ fn get_uuid(drop_id: DropId) -> Result<Uuid, Status> {
   )
 }
 
+/// a just-started drop: its server, process, tuple channel, and what to tell the eye
+struct NewDrop {
+  server: DropServerHandle,
+  child: Child,
+  sender: DropSender,
+  started: DropStarted,
+}
+
 async fn create_drop(
   id: Uuid,
   stage: Stage,
   mode: Mode,
-  pending_acks: PendingAcks,
-  forward: ForwardSender,
-) -> Result<(DropInfo, DropStarted), Status> {
+  shared: DropShared,
+) -> Result<NewDrop, Status> {
   let socket_path = socket_path(&id);
-  if Path::new(&socket_path).exists() {
-    tokio::fs::remove_file(&socket_path).await?; // something something blocking?  i mean it's probably fine...
+  match tokio::fs::remove_file(&socket_path).await {
+    Ok(()) => {}
+    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+    Err(e) => return Err(e.into()),
   }
-  let stream = UnixListenerStream::new(UnixListener::bind(&socket_path)?);
   let (sender, receiver) = mpsc::channel(128);
 
   let drop_server = tokio::spawn(
     Server::builder()
-      .add_service(DropServiceServer::new(DDropServer::new(id, receiver, pending_acks, forward)))
-      .serve_with_incoming(stream),
+      .add_service(DropServiceServer::new(DDropServer::new(
+        id, receiver, shared,
+      )))
+      .serve_with_incoming(UnixListenerStream::new(UnixListener::bind(&socket_path)?)),
   );
 
   // tuples sent before the drop connects just wait in the channel
@@ -139,17 +263,15 @@ async fn create_drop(
     }
   };
 
-  Ok((
-    DropInfo {
-      server: drop_server,
-      child,
-      sender,
-    },
-    DropStarted {
+  Ok(NewDrop {
+    server: drop_server,
+    child,
+    sender,
+    started: DropStarted {
       pid,
       audit_file: "".to_string(),
     },
-  ))
+  })
 }
 
 #[tonic::async_trait]
@@ -172,26 +294,64 @@ impl CellService for DCellServer {
       .topology
       .ok_or_else(|| Status::invalid_argument("Missing topology"))?;
 
-    let (drop_info, started) = create_drop(id, stage, mode, self.pending_acks.clone(), self.forward.clone())
+    let old = self.drops.write().await.remove(&id);
+    if let Some(old) = old {
+      teardown_drop(old).await;
+    }
+
+    if !self.shared.done.lock().unwrap().contains_key(&id) {
+      let replayed = replay_log(&id, &self.shared.dkvs, &self.shared.alive).await?;
+      self.shared.done.lock().unwrap().insert(id, replayed);
+    }
+
+    let NewDrop {
+      server,
+      child,
+      sender,
+      started,
+    } = create_drop(id, stage, mode.clone(), self.shared.clone())
       .await
       .map_err(|e| Status::internal(format!("Failed to start drop: {e}")))?;
 
     self.topology.store(Arc::new(Topo::new(topology)));
-    self.drops.write().await.add(id, drop_info);
+    self.shared.mode.store(Arc::new(mode));
+
+    let mut drops = self.drops.write().await;
+    let instance = next_instance();
+    let (kill, kill_rx) = oneshot::channel();
+    let watcher = tokio::spawn(watch_drop(
+      id,
+      instance,
+      child,
+      server,
+      kill_rx,
+      self.drops.clone(),
+      self.shared.in_progress.clone(),
+      self.eye.clone(),
+    ));
+    drops.add(
+      id,
+      DropInfo {
+        sender,
+        kill,
+        watcher,
+        instance,
+      },
+    );
 
     Ok(started.into())
   }
 
   async fn stop_job(&self, request: Request<DropId>) -> Result<Response<()>, Status> {
-    let id = get_uuid(request.into_inner())?;
-    let removed = self
-      .drops
-      .write()
-      .await
-      .remove(&id)
-      .ok_or_else(|| Status::not_found("No such drop"))?;
-
-    teardown_drop(&id, removed).await?;
+    teardown_drop(
+      self
+        .drops
+        .write()
+        .await
+        .remove(&get_uuid(request.into_inner())?)
+        .ok_or_else(|| Status::not_found("No such drop"))?,
+    )
+    .await;
 
     Ok(().into())
   }
@@ -209,19 +369,20 @@ impl CellService for DCellServer {
   }
 
   async fn clear_up(&self, _request: Request<()>) -> Result<Response<()>, Status> {
-    self.streams.lock().unwrap().abort_all(); // unwrap...
-    
-    let all = self.drops.write().await.take_all();
-    for (id, info) in all {
-      if let Err(e) = teardown_drop(&id, info).await {
-        log(&format!("failed to tear down drop {id}: {e}"));
-      }
+    self.upstreams.lock().unwrap().abort_all();
+
+    for (_, info) in self.drops.write().await.take_all() {
+      teardown_drop(info).await;
     }
 
-    self.pending_acks.lock().unwrap().clear();
-    self.topology.store(Arc::new(Topo::new(Topology::default())));
+    self.shared.in_progress.lock().unwrap().clear();
+    self.shared.done.lock().unwrap().clear();
+    self
+      .topology
+      .store(Arc::new(Topo::new(Topology::default())));
+    self.shared.mode.store(Arc::new(Mode::Plain(())));
 
-    if self.forward.send(Forward::Reset).await.is_err() {
+    if self.shared.forward.send(Forward::Reset).await.is_err() {
       log("forwarder gone");
     }
 
@@ -230,7 +391,7 @@ impl CellService for DCellServer {
 
   type ProcessStream = tokio_stream::wrappers::ReceiverStream<Result<Ack, Status>>;
 
-  // one per cell-cell pair, receiving tuples, sends them to DDropServer, waits for output, and streaming ACKs
+  // one per cell-cell pair, receiving tuples, sends them to DDropServer, waits for output, and streams ACKs
   async fn process(
     &self,
     request: Request<Streaming<ProcessRequest>>,
@@ -239,13 +400,15 @@ impl CellService for DCellServer {
     let (outgoing, listening) = mpsc::channel(128);
 
     {
-      let mut streams = self.streams.lock().unwrap();
-      while streams.try_join_next().is_some() {}
-      streams.spawn({
+      let mut upstreams = self.upstreams.lock().unwrap();
+      while upstreams.try_join_next().is_some() {}
+      upstreams.spawn({
         let drops = self.drops.clone();
-        let pending_acks = self.pending_acks.clone();
+        let in_progress = self.shared.in_progress.clone();
+        let mode = self.shared.mode.clone();
+        let done = self.shared.done.clone();
         async move {
-          feed_tuples(incoming, drops, outgoing, pending_acks).await;
+          handle_from_cell(incoming, drops, outgoing, in_progress, mode, done).await;
         }
       });
     }
@@ -254,11 +417,13 @@ impl CellService for DCellServer {
   }
 }
 
-async fn feed_tuples(
+async fn handle_from_cell(
   mut incoming: Streaming<ProcessRequest>,
   drops: Arc<RwLock<Drops>>,
   outgoing: mpsc::Sender<Result<Ack, Status>>,
-  pending_acks: PendingAcks,
+  in_progress: InProgress,
+  mode: SharedMode,
+  done: Done,
 ) {
   // "A clean end [to the stream] gives you None"
   while let Some(req) = incoming.next().await {
@@ -282,7 +447,6 @@ async fn feed_tuples(
       log("bad dest id");
       continue;
     };
-    
     let Some(to_drop) = drops.read().await.sender(&id) else {
       log("no local drop for dest");
       let ack = Ack {
@@ -296,10 +460,58 @@ async fn feed_tuples(
       continue;
     };
 
-    pending_acks
-      .lock()
-      .unwrap()
-      .insert(tuple_id.path.clone(), outgoing.clone());
+    // also do autoscaling rate tracking here, "within 3 seconds"
+
+    let exactly_once = matches!(**mode.load(), Mode::ExactlyOnce(()));
+
+    if !exactly_once {
+      let ack = Ack {
+        id: Some(tuple_id.clone()),
+        status: AckStatus::Ok as i32,
+      };
+      if outgoing.send(Ok(ack)).await.is_err() {
+        log("upstream ack stream closed");
+        break;
+      }
+    }
+
+    let duplicate = {
+      let mut in_progress = in_progress.lock().unwrap();
+      let this_drop = in_progress.entry(id).or_default();
+      if exactly_once && let Some(ack_tx) = this_drop.get_mut(&tuple_id.path) {
+        // the drop is working on this tuple
+        *ack_tx = outgoing.clone();
+        Some(false)
+      } else if exactly_once
+        && done
+          .lock()
+          .unwrap()
+          .get(&id)
+          .is_some_and(|set| set.contains(&tuple_id.path))
+      {
+        // the drop is done with this tuple
+        Some(true)
+      } else {
+        // the drop will work on this tuple
+        this_drop.insert(tuple_id.path.clone(), outgoing.clone());
+        None
+      }
+    };
+    match duplicate {
+      Some(true) => {
+        let ack = Ack {
+          id: Some(tuple_id),
+          status: AckStatus::Ok as i32,
+        };
+        if outgoing.send(Ok(ack)).await.is_err() {
+          log("upstream ack stream closed");
+          break;
+        }
+        continue;
+      }
+      Some(false) => continue,
+      None => {}
+    }
 
     let sent = to_drop
       .send(Ok(ToDrop {
@@ -308,12 +520,12 @@ async fn feed_tuples(
       .await;
     if sent.is_err() {
       log("drop's channel closed");
-      pending_acks.lock().unwrap().remove(&tuple_id.path);
+      if let Some(this_drop) = in_progress.lock().unwrap().get_mut(&id) {
+        this_drop.remove(&tuple_id.path);
+      }
       continue;
     }
   }
 }
-
-// fah a dkvs client
 
 fn log(msg: &str) {}

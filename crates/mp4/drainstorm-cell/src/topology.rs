@@ -1,6 +1,3 @@
-// i'm just putting it here for now and adhi can suffer and scream
-// a bunch of stupid stubs so i can avoid red lines!
-
 use std::{
   collections::{HashMap, hash_map::DefaultHasher},
   hash::{Hash, Hasher},

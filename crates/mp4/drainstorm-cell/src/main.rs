@@ -1,7 +1,7 @@
 mod types;
 mod cell_server;
 mod drop_server;
-mod client;
+mod durable_log;
 mod topology;
 mod drops;
 mod forwarder;

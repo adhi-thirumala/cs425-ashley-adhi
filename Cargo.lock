@@ -654,10 +654,12 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "dgroup-member",
  "dkvs-client",
  "drainstorm-drop",
  "drainstorm-shared",
  "dshared",
+ "local-ip-address",
  "prost",
  "prost-types",
  "tokio",

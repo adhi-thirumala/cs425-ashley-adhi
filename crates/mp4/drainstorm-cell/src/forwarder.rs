@@ -1,8 +1,7 @@
-//! sends drop outputs on to the next stage's cell, and resends them until that cell acks
-
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use arc_swap::ArcSwap;
+use dkvs_client::Client;
 use drainstorm_shared::{Ack, AckStatus, ProcessRequest, Tuple, cell_service_client::CellServiceClient};
 use tokio::{sync::mpsc, time::Instant};
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
@@ -11,7 +10,7 @@ use uuid::Uuid;
 
 use crate::{
   topology::{Route, Topo},
-  types::{Cells, Forward},
+  types::{Alive, Cells, Forward},
 };
 
 const RESEND_AFTER: Duration = Duration::from_secs(5);
@@ -35,7 +34,7 @@ enum Sent {
   Unknown,
 }
 
-struct Streams {
+struct Downstreams {
   cells: Cells,
   open: HashMap<u64, (u64, mpsc::Sender<ProcessRequest>)>,
   next_generation: u64,
@@ -43,7 +42,7 @@ struct Streams {
   events: mpsc::UnboundedSender<StreamEvent>,
 }
 
-impl Streams {
+impl Downstreams {
   async fn send(&mut self, vm: u64, req: ProcessRequest) -> bool {
     if !self.open.contains_key(&vm) {
       let Some(client) = self.cells.get(&vm).cloned() else {
@@ -104,7 +103,7 @@ fn open_stream(
   tx
 }
 
-async fn send_tuple(topo: &ArcSwap<Topo>, streams: &mut Streams, from: &Uuid, tuple: &Tuple) -> Sent {
+async fn send_tuple(topo: &ArcSwap<Topo>, downstreams: &mut Downstreams, from: &Uuid, tuple: &Tuple) -> Sent {
   // cloned out so the ArcSwap guard isn't held across the send
   let dest = match topo.load().get_next_drop(from, &tuple.key) {
     Route::Next(dest) => dest.clone(),
@@ -115,16 +114,22 @@ async fn send_tuple(topo: &ArcSwap<Topo>, streams: &mut Streams, from: &Uuid, tu
     dest: dest.id,
     tuple: Some(tuple.clone()),
   };
-  if streams.send(dest.vm, req).await {
+  if downstreams.send(dest.vm, req).await {
     Sent::Sent
   } else {
     Sent::Failed
   }
 }
 
-pub async fn forwarder(mut outputs: mpsc::Receiver<Forward>, topo: Arc<ArcSwap<Topo>>, cells: Cells) {
+pub async fn forwarder(
+  mut outputs: mpsc::Receiver<Forward>,
+  topo: Arc<ArcSwap<Topo>>,
+  cells: Cells,
+  dkvs: Client,
+  alive: Alive,
+) {
   let (events_tx, mut events) = mpsc::unbounded_channel();
-  let mut streams = Streams {
+  let mut downstreams = Downstreams {
     cells,
     open: HashMap::new(),
     next_generation: 0,
@@ -137,44 +142,46 @@ pub async fn forwarder(mut outputs: mpsc::Receiver<Forward>, topo: Arc<ArcSwap<T
   loop {
     tokio::select! {
       output = outputs.recv() => {
-        let (from, tuple) = match output {
+        let (from, tuples) = match output {
           None => break,
-          Some(Forward::Output { from, tuple }) => (from, tuple),
+          Some(Forward::Output { from, tuples }) => (from, tuples),
           Some(Forward::Reset) => {
             unacked.clear();
-            streams.reset();
+            downstreams.reset();
             continue;
           }
         };
-        let Some(id) = tuple.id.clone() else {
-          log("output tuple missing id");
-          continue;
-        };
-        match send_tuple(&topo, &mut streams, &from, &tuple).await {
-          Sent::Last => write_final(&tuple).await,
-          Sent::Unknown => log("output from a drop not in the topology"),
-          Sent::Sent | Sent::Failed => {
-            unacked.insert(id.path, Unacked { from, tuple, sent_at: Instant::now() });
+
+        for tuple in tuples {
+          let Some(id) = tuple.id.clone() else {
+            log("output tuple missing id");
+            continue;
+          };
+          match send_tuple(&topo, &mut downstreams, &from, &tuple).await {
+            Sent::Last => write_final(&dkvs, &alive, &tuple).await,
+            Sent::Unknown => log("output from a drop not in the topology"),
+            Sent::Sent | Sent::Failed => {
+              let sent_at = Instant::now();
+              unacked.insert(id.path, Unacked { from, tuple, sent_at });
+            }
           }
         }
       }
 
       Some(event) = events.recv() => match event {
-        StreamEvent::Ack { generation, .. } if !streams.live(generation) => {}
+        StreamEvent::Ack { generation, .. } if !downstreams.live(generation) => {}
         StreamEvent::Ack { ack: Ack { id: Some(id), status }, .. } if status == AckStatus::Ok as i32 => {
           unacked.remove(&id.path);
         }
-        // WrongCell (our topology is stale) or a malformed ack: leave it unacked,
-        // the resend re-routes it with whatever topology we have by then
         StreamEvent::Ack { .. } => {}
-        StreamEvent::Closed { vm, generation } => streams.closed(vm, generation),
+        StreamEvent::Closed { vm, generation } => downstreams.closed(vm, generation),
       },
 
       _ = check.tick() => {
         let now = Instant::now();
         let mut gone = vec![];
         for (path, u) in unacked.iter_mut().filter(|(_, u)| now - u.sent_at >= RESEND_AFTER) {
-          match send_tuple(&topo, &mut streams, &u.from, &u.tuple).await {
+          match send_tuple(&topo, &mut downstreams, &u.from, &u.tuple).await {
             Sent::Sent | Sent::Failed => u.sent_at = now,
             Sent::Unknown => gone.push(path.clone()),
             Sent::Last => gone.push(path.clone()),
@@ -190,7 +197,7 @@ pub async fn forwarder(mut outputs: mpsc::Receiver<Forward>, topo: Arc<ArcSwap<T
 }
 
 /// stub: last stage's outputs go to the job's output (DKVS, prefixed by dkvs_dest_file)
-// TODO: needs a dkvs client and the dest file name, which DropSpec doesn't carry yet
-async fn write_final(tuple: &Tuple) {}
+// TODO: needs the dest file name, which DropSpec doesn't carry yet
+async fn write_final(dkvs: &Client, alive: &Alive, tuple: &Tuple) {}
 
 fn log(msg: &str) {}

@@ -103,9 +103,9 @@ i think the spec's description of ACKing tuples sounds fine enough
 #### LOG REPLAY
 "each stage must track which tuples it has processed and *which tuples have been processed by the next stage*"
 - this is the buffer of tuples which have been processed but not ack'd by the next stage
-- what is a good way to store this? ` <<TASK_ID>#PENDING#<increasing_integer>, CSV_OF_TUPLES>`, where `increasing_integer` is if the buffer is > 1 MiB - start at 0 and keep going until we get a not found error
-- it is also possible that a restarted task, via some extremely delayed message, receives a tuple that has been processed by itself and the next stage.  thus, a drop must also maintain a `<<TASK_ID>#SEEN#<increasing_integer>, <line numbers>>`
-- both of these must be continuously updated?
+- ~~what is a good way to store this? ` <<TASK_ID>#PENDING#<increasing_integer>, CSV_OF_TUPLES>`, where `increasing_integer` is if the buffer is > 1 MiB (hopefully doesn't happen) - start at 0 and keep going until we get a not found error~~ see `replay_log` comment :-) (i hope i have not made a mistake in logic!)
+- it is also possible that a restarted task, via some extremely delayed message, receives a tuple that has been processed by itself and the next stage.  thus, a drop must also maintain a ~~`<<TASK_ID>#SEEN#<increasing_integer>, <line numbers>>`~~ `<<DROP_ID>#<counter>, <CSV of Tuple_Ids>>`
+- ~~both of these~~ must be continuously updated?
     - on each tuple processing, the task updates the kv with the new v?
     - optimization: batching
         - but this is bad for non-graceful failures, aka the only failure mode we're expected to accomodate
@@ -291,7 +291,7 @@ fn parse_stages(n_stages: u8, ops: Vec<String>) -> Result<Vec<Stage>, clap::Erro
     - wait for them to respond with drop PID (for killing later)
     - if no response after timeout, tell them again to create drop?
         - if slow request, receiver should know not to create duplicate drops (idempotent via task id)
-    - drops should heartbeat to... ~~the eye?~~ the cell (seems better), configure with detection within 3s
+    - drops should "heartbeat" to the cell (seems better), configure with detection within 3s
 3. spawn front and send tuples
     - front has awareness of the network topology and knows where to send tuples to next (alternatively +1 network hop)
     - if INPUT_RATE defined, output at INPUT_RATE
@@ -308,6 +308,9 @@ fn parse_stages(n_stages: u8, ops: Vec<String>) -> Result<Vec<Stage>, clap::Erro
 4. operation
     1.  cell/drop
         - cells recieve tuples and forward them to the corresponding drop
+            - if exactly once: check if tuple is duplicate (logs).  if duplicate, drop and ACK.  otherwise, continue to process  
+            - if autoscaling: process it; autoscaling and exactly-once are mutually exclusive
+            - normally: process it
         - on cell receiving processed tuple:
             - recheck destination on each retry
             - if exactly-once: log and persist the processing of the tuple in DKVS (seen and pending), cell continuously sends to next cell until ACK
@@ -315,6 +318,9 @@ fn parse_stages(n_stages: u8, ops: Vec<String>) -> Result<Vec<Stage>, clap::Erro
                 - this log persistance gets annoying across 1 MiB boundaries but whatever i think
             - if autoscaling: this one should also continuously send to the next cell until ACK, but with different a definition of ACK
             - normally: does nonautoscaling expect at-least-once delivery?  either way it's fine to just implement either way
+        - when a drop restarts, the cell must collect logs for that drop IFF exactly once:
+            - if exactly once: the cell's drop server should replay the drop's logs and block processing tuples until finished
+            - if autoscaling: tldr; dgaf. no log replay necessary since exactly-once is not enabled.  there is no worry of some task with id 4 has spawned and must know if any tasks of id 0, 1, 2, or 3 have handled some tuple T.  drops under autoscaling receive tuples, process them, make sure the next stage receives them, and move on.
         - continuously
             - if exactly once: listen for topology changes
             - if autoscaling: cells must monitor the output of their drops and report their rate to the eye for autoscaling
@@ -322,21 +328,12 @@ fn parse_stages(n_stages: u8, ops: Vec<String>) -> Result<Vec<Stage>, clap::Erro
             - normally: listen for topology changes
     2. drop
         - on drop reception
-            - if exactly once: check if tuple is duplicate (logs).  if duplicate, drop and ACK.  otherwise, continue to process  
-            - if autoscaling: process it; autoscaling and exactly-once are mutually exclusive
-            - normally: process it
-        - on drop processing
             - something something opx_exe stdin stdout something something boring
         - after drop processing: give back to cell
         - when a drop fails:
             - it stops heartbeating and the cell detects it within 3s
             - cell tells eye? and eye respawns it somewhere and communicates this to cells
                 - if no ack on drop, resend
-        - when a drop restarts:
-            - a drop is born with its id, which should be the id of the drops it's replacing
-            - there's nothing that stops us from respawning it on the same machine
-            - if exactly once: a drop should log replay itself (read `increasing_integer` from DKVS until not found), and ack once it's finished log replaying to signify that it can handle tuples now
-            - if autoscaling: tldr; dgaf. no log replay necessary since exactly-once is not enabled.  there is no worry of some task with id 4 has spawned and must know if any tasks of id 0, 1, 2, or 3 have handled some tuple T.  drops under autoscaling receive tuples, process them, make sure the next stage receives them, and move on.
     3. eye
         - monitor drop status and spawn necessary tasks
         - if exactly-once: it implicitly tells cells when drops fail?  since they only fail manually (kill command), rather than sporadically on their own
