@@ -34,11 +34,16 @@ impl Topo {
     Self { topology, next_stage_of }
   }
 
-  /// `Last` if `from` is in the last stage (output goes to the job's dest file).
-  pub fn get_next_drop(&self, from: &Uuid, key: &str) -> Route<'_> {
-    let Some(&stage) = self.next_stage_of.get(from) else {
-      return Route::Unknown;
-    };
+  /// index of the stage drop `from`'s output goes to (the source's is 0), if it's in this topology
+  pub fn next_stage_of(&self, from: &Uuid) -> Option<usize> {
+    self.next_stage_of.get(from).copied()
+  }
+
+  /// the drop in stage `stage` that gets `key`. `Last` if there is no such stage (the output
+  /// goes to the job's dest file), `Unknown` if the stage currently has no drops.
+  /// routes by stage, not by sender, so a drained drop (already gone from the topology) can
+  /// still send its last outputs on
+  pub fn route(&self, stage: usize, key: &str) -> Route<'_> {
     let Some(next) = self.topology.stages.get(stage) else {
       return Route::Last;
     };

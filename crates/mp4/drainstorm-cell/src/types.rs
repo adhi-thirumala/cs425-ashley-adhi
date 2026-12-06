@@ -5,7 +5,7 @@ use std::{
 };
 
 use drainstorm_shared::{
-  Ack, ToDrop, Tuple, cell_service_client::CellServiceClient, mode::Mode,
+  Ack, Rejection, ToDrop, Tuple, cell_service_client::CellServiceClient, mode::Mode,
 };
 use arc_swap::ArcSwap;
 use dgroup_member::types::Member;
@@ -38,10 +38,16 @@ pub type AckSender = mpsc::Sender<Result<Ack, Status>>;
 pub type InProgress = Arc<Mutex<HashMap<Uuid, HashMap<Vec<u64>, AckSender>>>>;
 
 pub enum Forward {
-  Output { from: Uuid, tuples: Vec<Tuple> },
+  /// a drop's outputs, and the stage they go to (fixed when the drop starts, so outputs still
+  /// route after the drop leaves the topology, e.g. while draining)
+  Output { next_stage: usize, tuples: Vec<Tuple> },
   Reset,
 }
 pub type ForwardSender = mpsc::Sender<Forward>;
+
+/// duplicates rejected since the last rate report; sent to the eye with it (the leader's audit
+/// trail records every rejection, with the vm and task that rejected it)
+pub type Rejections = Arc<Mutex<Vec<Rejection>>>;
 
 #[derive(Clone)]
 pub struct DropShared {

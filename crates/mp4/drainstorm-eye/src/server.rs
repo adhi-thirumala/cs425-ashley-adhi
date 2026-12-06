@@ -1,5 +1,6 @@
 use std::{
   collections::{BTreeSet, HashMap},
+  sync::Arc,
   time::{Duration, Instant},
 };
 
@@ -9,9 +10,10 @@ use tokio::{
 };
 use tonic::{Code, Request, Response, Status, transport::Channel};
 
+use drainstorm_shared::audit::Audit;
 use drainstorm_shared::{
-  Autoscale, DropId, DropLocation, DropRate, DropSpec, JobSpec, ListTasksResponse,
-  ReportRatesRequest, SourceSpec, Stage, StageTopology, StartJobRequest, TaskDiedRequest,
+  Autoscale, DropId, FinalOutput, DropLocation, DropRate, DropSpec, JobSpec, ListTasksResponse,
+  Rejection, ReportRatesRequest, SourceSpec, Stage, StageTopology, StartJobRequest, TaskDiedRequest,
   TaskInfo, TaskRef,
   Topology, cell_service_client::CellServiceClient, eye_service_server::EyeService, mode,
 };
@@ -32,8 +34,13 @@ const STATEFUL_FLAG: &str = "--stateful";
 /// report) or a drained one's lost share can settle into the rates before the next decision.
 const SCALE_COOLDOWN: Duration = Duration::from_secs(5);
 
-/// One cell's per-drop output rates (tuples/sec) from a single `report_rates` call.
-pub type RateReport = Vec<(Uuid, f64)>;
+/// One cell's `report_rates` call: its drops' input rates (tuples/sec), and the duplicates they
+/// rejected since its last report.
+pub struct RateReport {
+  vm: u64,
+  rates: Vec<(Uuid, f64)>,
+  rejections: Vec<Rejection>,
+}
 
 struct Job {
   spec: JobSpec,
@@ -47,9 +54,46 @@ struct Job {
   stateful: Vec<bool>,
   /// Per stage, when it last scaled (or job start); gates `SCALE_COOLDOWN`.
   scaled_at: Vec<Instant>,
+  /// The RainStorm command that started this run, as typed.
+  command: String,
+  /// This run's leader audit trail (a new file per run).
+  audit: Arc<Audit>,
+  /// Next unused final-stage output task number. Numbers are never reused (a drained task's
+  /// stored output stays under its number), so the repl's tasks 0, 1, ... have no gaps.
+  next_output_task: u64,
 }
 
 impl Job {
+  fn last_stage(&self) -> usize {
+    self.spec.stages.len() - 1
+  }
+
+  fn final_output(&self, task: Option<u64>) -> Option<FinalOutput> {
+    task.map(|output_task| FinalOutput {
+      dkvs_dest_file: self.spec.dkvs_dest_file.clone(),
+      output_task,
+    })
+  }
+
+  fn op_exe(&self, stage: Option<usize>) -> &str {
+    stage.map_or(SOURCE_EXE, |idx| self.spec.stages[idx].exe.as_str())
+  }
+
+  /// Audit line for a task starting or restarting: the spec wants its vm, pid, op_exe, and
+  /// audit trail file.
+  fn audit_task(&self, event: &str, uuid: Uuid) {
+    if let Some(d) = self.drops.get(&uuid) {
+      let stage = d.stage.map_or("source".to_owned(), |s| format!("stage {s}"));
+      self.audit.log(format_args!(
+        "{event} task {uuid} ({stage}): vm {} pid {} op_exe {} audit_file {}",
+        d.vm,
+        d.pid,
+        self.op_exe(d.stage),
+        d.audit_file
+      ));
+    }
+  }
+
   /// Moves a drop from `drops` to `dead`; `None` if it wasn't live.
   fn bury(&mut self, uuid: Uuid) -> Option<&DropState> {
     let drop = self.drops.remove(&uuid)?;
@@ -60,6 +104,8 @@ impl Job {
 
 struct DropState {
   stage: Option<usize>,
+  /// final stage only: the task number its output is stored under (`<dest>#<task>#<n>`)
+  output_task: Option<u64>,
   vm: u64,
   pid: u32,
   audit_file: String,
@@ -100,12 +146,36 @@ impl EyeServer {
       let Some(job) = job.as_mut() else {
         continue;
       };
+      let RateReport {
+        vm,
+        rates,
+        rejections,
+      } = report;
       // Drops that died since the cell measured them are skipped; their rate is meaningless now.
-      report.into_iter().for_each(|(uuid, rate)| {
+      for (uuid, rate) in rates {
         if let Some(drop) = job.drops.get_mut(&uuid) {
           drop.rate = rate;
+          let stage = drop.stage.map_or("source".to_owned(), |s| format!("stage {s}"));
+          job
+            .audit
+            .log(format_args!("rate: task {uuid} ({stage}) on vm {vm}: {rate:.1} tuples/s"));
         }
-      });
+      }
+      for Rejection {
+        id,
+        tuple,
+        key,
+        reason,
+      } in rejections
+      {
+        let task = id
+          .and_then(|id| Uuid::from_slice(&id.uuid).ok())
+          .map_or("?".to_owned(), |u| u.to_string());
+        let path = tuple.map(|t| t.path).unwrap_or_default();
+        job.audit.log(format_args!(
+          "rejected duplicate {path:?} key={key:?} by task {task} on vm {vm}: {reason}"
+        ));
+      }
       self.autoscale(job).await;
     }
   }
@@ -132,6 +202,10 @@ impl EyeServer {
       let mean = rates.iter().map(|&(_, r)| r).sum::<f64>() / rates.len() as f64;
       let result = if mean > hw {
         tracing::info!("stage {stage} at {mean:.1} tuples/s/drop > hw {hw}; scaling up");
+        job.audit.log(format_args!(
+          "autoscale: upscale stage {stage}: measured {mean:.1} tuples/s/task > HW {hw}; \
+           starting a new task"
+        ));
         self.scale_up(job, stage).await
       } else if mean < lw && rates.len() > 1 {
         // The idlest drop has the least in flight to drain.
@@ -139,6 +213,10 @@ impl EyeServer {
           continue;
         };
         tracing::info!("stage {stage} at {mean:.1} tuples/s/drop < lw {lw}; scaling down");
+        job.audit.log(format_args!(
+          "autoscale: downscale stage {stage}: measured {mean:.1} tuples/s/task < LW {lw}; \
+           stopping task {victim}"
+        ));
         self.scale_down(job, stage, victim).await
       } else {
         continue;
@@ -147,6 +225,7 @@ impl EyeServer {
       job.scaled_at[stage] = Instant::now();
       if let Err(e) = result {
         tracing::error!("{}", e.message());
+        job.audit.log(format_args!("autoscale step on stage {stage} failed: {}", e.message()));
       }
     }
   }
@@ -168,8 +247,12 @@ impl EyeServer {
         vm,
       });
     topology.version += 1;
+    let output_task = (stage == job.last_stage()).then(|| {
+      job.next_output_task += 1;
+      job.next_output_task - 1
+    });
     self
-      .start_stage_drop(job, stage, uuid, vm, &topology)
+      .start_stage_drop(job, stage, uuid, vm, &topology, false, output_task)
       .await?;
     tracing::info!("scaled stage {stage} up with drop {uuid} on vm {vm}");
     // The new drop's cell already got this topology with start_job.
@@ -213,6 +296,9 @@ impl EyeServer {
         )
       })?;
     tracing::info!("scaled stage {stage} down by draining drop {victim} on vm {vm}");
+    job.audit.log(format_args!(
+      "ended task {victim} (stage {stage}) on vm {vm}: drained by downscale"
+    ));
     Ok(())
   }
 
@@ -237,6 +323,8 @@ impl EyeServer {
     uuid: Uuid,
     vm: u64,
     topology: &Topology,
+    restart: bool,
+    output_task: Option<u64>,
   ) -> Result<(), Status> {
     let started = self
       .cell(vm)?
@@ -248,6 +336,8 @@ impl EyeServer {
         mode: job.spec.mode.clone(),
         topology: Some(topology.clone()),
         source: None,
+        restart,
+        final_output: job.final_output(output_task),
       })
       .await
       .map_err(|e| {
@@ -261,12 +351,14 @@ impl EyeServer {
       uuid,
       DropState {
         stage: Some(stage),
+        output_task,
         vm,
         pid: started.pid,
         audit_file: started.audit_file,
         rate: 0.0,
       },
     );
+    job.audit_task(if restart { "restarted" } else { "started" }, uuid);
     Ok(())
   }
 
@@ -292,16 +384,24 @@ impl EyeServer {
         stage_topology
           .drops
           .iter()
-          .map(move |location| (idx, stage, location))
+          .enumerate()
+          .map(move |(pos, location)| (idx, pos, stage, location))
       })
-      .map(|(idx, stage, DropLocation { id, vm })| {
+      .map(|(idx, pos, stage, DropLocation { id, vm })| {
         let (vm, cell) = (*vm, self.cell(*vm));
+        // final-stage drops start out as output tasks 0..k (start_job sets next_output_task to k)
+        let output_task = (idx == spec.stages.len() - 1).then_some(pos as u64);
         let request = DropSpec {
           id: id.clone(),
           stage: Some(stage.clone()),
           mode: spec.mode.clone(),
           topology: Some(topology.clone()),
           source: None,
+          restart: false,
+          final_output: output_task.map(|output_task| FinalOutput {
+            dkvs_dest_file: spec.dkvs_dest_file.clone(),
+            output_task,
+          }),
         };
         async move {
           let uuid = request
@@ -323,6 +423,7 @@ impl EyeServer {
             uuid,
             DropState {
               stage: Some(idx),
+              output_task,
               vm,
               pid: started.pid,
               audit_file: started.audit_file,
@@ -400,8 +501,15 @@ impl EyeServer {
     };
     topology.version += 1;
 
+    // the replacement stores its output where the dead run did
+    let output_task = job
+      .dead
+      .iter()
+      .rev()
+      .find(|(u, _)| *u == dead)
+      .and_then(|(_, d)| d.output_task);
     self
-      .start_stage_drop(job, stage, uuid, vm, &topology)
+      .start_stage_drop(job, stage, uuid, vm, &topology, true, output_task)
       .await
       .map_err(|e| Status::new(e.code(), format!("replacing {dead}: {}", e.message())))?;
     tracing::info!("respawned drop {dead} as {uuid} on vm {vm}");
@@ -517,7 +625,11 @@ fn build_topology(
 #[tonic::async_trait]
 impl EyeService for EyeServer {
   async fn start_job(&self, request: Request<StartJobRequest>) -> Result<Response<()>, Status> {
-    let StartJobRequest { spec, source_vm } = request.into_inner();
+    let StartJobRequest {
+      spec,
+      source_vm,
+      command,
+    } = request.into_inner();
     let mut spec = spec.ok_or_else(|| Status::invalid_argument("didnt send job spec"))?;
     spec
       .mode
@@ -545,9 +657,18 @@ impl EyeService for EyeServer {
         "a job is already running; terminate_run first",
       ));
     }
+    // spec: a new leader audit trail file for every RainStorm invocation
+    let audit = Arc::new(
+      Audit::create("leader_run")
+        .map_err(|e| Status::internal(format!("can't create leader audit trail: {e}")))?,
+    );
+    audit.log(format_args!("run starting: {command}"));
+    let failed = |e: &Status| audit.log(format_args!("run failed to start: {}", e.message()));
     let source_uuid = Uuid::now_v7();
-    let topology = build_topology(&spec, self.cells.keys().copied(), source_uuid, source_vm)?;
-    let mut drops = self.spawn_drops(&spec, &topology).await?;
+    let topology = build_topology(&spec, self.cells.keys().copied(), source_uuid, source_vm)
+      .inspect_err(failed)?;
+    let mut drops = self.spawn_drops(&spec, &topology).await.inspect_err(failed)?;
+    let topology_last_len = topology.stages.last().map_or(0, |s| s.drops.len() as u64);
 
     let source = DropSpec {
       id: Some(DropId {
@@ -564,35 +685,50 @@ impl EyeService for EyeServer {
         file: spec.input_src_file.clone(),
         rate: spec.input_rate,
       }),
+      restart: false,
+      final_output: None,
     };
     let started = match source_cell.start_job(source).await {
       Ok(started) => started.into_inner(),
       Err(e) => {
         self.stop_drops(&drops).await;
-        return Err(Status::new(
+        let e = Status::new(
           e.code(),
           format!("vm {source_vm} failed to start source: {}", e.message()),
-        ));
+        );
+        failed(&e);
+        return Err(e);
       }
     };
     drops.insert(
       source_uuid,
       DropState {
         stage: None,
+        output_task: None,
         vm: source_vm,
         pid: started.pid,
         audit_file: started.audit_file,
         rate: 0.0,
       },
     );
-    *job = Some(Job {
+    let new = Job {
       scaled_at: vec![Instant::now(); spec.stages.len()],
       spec,
       topology,
       drops,
       dead: Vec::new(),
       stateful,
-    });
+      command,
+      audit,
+      next_output_task: topology_last_len,
+    };
+    let mut ids: Vec<_> = new.drops.keys().copied().collect();
+    ids.sort_unstable_by_key(|u| new.drops[u].stage.map_or(0, |s| s + 1));
+    for uuid in ids {
+      new.audit_task("started", uuid);
+    }
+    new.audit.log(format_args!("run started: {}", new.command));
+    *job = Some(new);
     Ok(Response::new(()))
   }
 
@@ -657,10 +793,19 @@ impl EyeService for EyeServer {
         ));
       }
     }
+    job.audit.log(format_args!(
+      "detected failed task {uuid} (stage {stage}) on vm {vm} pid {pid}: killed by kill_task; \
+       ended task {uuid}"
+    ));
     job.bury(uuid);
     self
       .respawn(job, uuid, stage)
       .await
+      .inspect_err(|e| {
+        job
+          .audit
+          .log(format_args!("failed to restart task {uuid}: {}", e.message()))
+      })
       .map_err(|e| Status::new(e.code(), format!("killed drop {uuid}, but {}", e.message())))?;
     Ok(Response::new(()))
   }
@@ -697,18 +842,32 @@ impl EyeService for EyeServer {
   async fn terminate_run(&self, _request: Request<()>) -> Result<Response<()>, Status> {
     // Hold the lock through cleanup so a new start_job can't interleave with it.
     let mut job = self.job.write().await;
-    *job = None;
-    self.clear_cells().await;
+    if let Some(j) = job.take() {
+      self.clear_cells().await;
+      for (uuid, d) in &j.drops {
+        j.audit.log(format_args!(
+          "ended task {uuid} on vm {} pid {}: run terminated",
+          d.vm, d.pid
+        ));
+      }
+      j.audit.log(format_args!("run ended (terminate_run): {}", j.command));
+    } else {
+      self.clear_cells().await;
+    }
     Ok(Response::new(()))
   }
 
-  /// Each cell reports its drops' output rates about once a second; this just queues them
+  /// Each cell reports its drops' input rates about once a second; this just queues them
   /// for `resource_manager`, so cells never wait on the job lock.
   async fn report_rates(
     &self,
     request: Request<ReportRatesRequest>,
   ) -> Result<Response<()>, Status> {
-    let ReportRatesRequest { vm, rates } = request.into_inner();
+    let ReportRatesRequest {
+      vm,
+      rates,
+      rejections,
+    } = request.into_inner();
     let rates = rates
       .into_iter()
       .map(|DropRate { id, tuples_per_sec }| {
@@ -717,7 +876,11 @@ impl EyeService for EyeServer {
           .ok_or_else(|| Status::invalid_argument(format!("vm {vm} reported a bad drop id")))
       })
       .collect::<Result<Vec<_>, _>>()?;
-    match self.rates.try_send(rates) {
+    match self.rates.try_send(RateReport {
+      vm,
+      rates,
+      rejections,
+    }) {
       Ok(()) => Ok(Response::new(())),
       // Reports are periodic and the next one supersedes this; dropping it beats stalling the cell.
       Err(mpsc::error::TrySendError::Full(_)) => {
@@ -745,20 +908,30 @@ impl EyeService for EyeServer {
     if !job.drops.get(&uuid).is_some_and(|d| d.vm == vm && d.pid == pid) {
       return Ok(Response::new(()));
     }
+    let op_exe = job.op_exe(job.drops.get(&uuid).and_then(|d| d.stage)).to_owned();
     let Some(stage) = job.bury(uuid).map(|d| d.stage) else {
       return Ok(Response::new(()));
     };
+    job.audit.log(format_args!(
+      "detected failed task {uuid} on vm {vm} pid {pid} (op_exe {op_exe}); ended task {uuid}"
+    ));
     match stage {
       Some(stage) => {
         tracing::warn!("drop {uuid} (stage {stage}) died; respawning");
         if let Err(e) = self.respawn(job, uuid, stage).await {
           tracing::error!("{}", e.message());
+          job
+            .audit
+            .log(format_args!("failed to restart task {uuid}: {}", e.message()));
         }
       }
       // The source's read offset died with it, so the job can't continue correctly.
       None => {
         tracing::error!("source {uuid} died; aborting job");
-        *guard = None;
+        if let Some(j) = guard.take() {
+          j.audit
+            .log(format_args!("run ended (source failed, aborted): {}", j.command));
+        }
         self.clear_cells().await;
       }
     }

@@ -30,6 +30,8 @@ message StartJobRequest {
   JobSpec spec = 1;
   // VM that ran RainStorm; the source drop is placed here.
   uint64 source_vm = 2;
+  // The RainStorm command line as typed, for the leader's audit trail.
+  string command = 3;
 }
 
 message TaskRef {
@@ -65,4 +67,15 @@ message TaskDiedRequest {
 message ReportRatesRequest {
   uint64 vm = 1;
   repeated DropRate rates = 2;
+  // Duplicates rejected (exactly-once) since the last report, for the leader's audit trail.
+  repeated Rejection rejections = 3;
+}
+
+message Rejection {
+  // The drop (task) that rejected it.
+  DropId id = 1;
+  TupleId tuple = 2;
+  string key = 3;
+  // "already processed" or "already in progress".
+  string reason = 4;
 }

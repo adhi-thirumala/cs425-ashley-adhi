@@ -1,23 +1,21 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use arc_swap::ArcSwap;
-use dkvs_client::Client;
 use drainstorm_shared::{Ack, AckStatus, ProcessRequest, Tuple, cell_service_client::CellServiceClient};
 use tokio::{sync::mpsc, time::Instant};
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::transport::Channel;
-use uuid::Uuid;
 
 use crate::{
   topology::{Route, Topo},
-  types::{Alive, Cells, Forward},
+  types::{Cells, Forward},
 };
 
 const RESEND_AFTER: Duration = Duration::from_secs(5);
 const RESEND_CHECK: Duration = Duration::from_secs(1);
 
 struct Unacked {
-  from: Uuid,
+  next_stage: usize,
   tuple: Tuple,
   sent_at: Instant,
 }
@@ -103,9 +101,9 @@ fn open_stream(
   tx
 }
 
-async fn send_tuple(topo: &ArcSwap<Topo>, downstreams: &mut Downstreams, from: &Uuid, tuple: &Tuple) -> Sent {
+async fn send_tuple(topo: &ArcSwap<Topo>, downstreams: &mut Downstreams, next_stage: usize, tuple: &Tuple) -> Sent {
   // cloned out so the ArcSwap guard isn't held across the send
-  let dest = match topo.load().get_next_drop(from, &tuple.key) {
+  let dest = match topo.load().route(next_stage, &tuple.key) {
     Route::Next(dest) => dest.clone(),
     Route::Last => return Sent::Last,
     Route::Unknown => return Sent::Unknown,
@@ -125,8 +123,6 @@ pub async fn forwarder(
   mut outputs: mpsc::Receiver<Forward>,
   topo: Arc<ArcSwap<Topo>>,
   cells: Cells,
-  dkvs: Client,
-  alive: Alive,
 ) {
   let (events_tx, mut events) = mpsc::unbounded_channel();
   let mut downstreams = Downstreams {
@@ -142,9 +138,9 @@ pub async fn forwarder(
   loop {
     tokio::select! {
       output = outputs.recv() => {
-        let (from, tuples) = match output {
+        let (next_stage, tuples) = match output {
           None => break,
-          Some(Forward::Output { from, tuples }) => (from, tuples),
+          Some(Forward::Output { next_stage, tuples }) => (next_stage, tuples),
           Some(Forward::Reset) => {
             unacked.clear();
             downstreams.reset();
@@ -157,12 +153,13 @@ pub async fn forwarder(
             log("output tuple missing id");
             continue;
           };
-          match send_tuple(&topo, &mut downstreams, &from, &tuple).await {
-            Sent::Last => write_final(&dkvs, &alive, &tuple).await,
-            Sent::Unknown => log("output from a drop not in the topology"),
-            Sent::Sent | Sent::Failed => {
+          match send_tuple(&topo, &mut downstreams, next_stage, &tuple).await {
+            // final-stage drops store their own output (handle_from_drop), so this shouldn't happen
+            Sent::Last => log("final output reached the forwarder; dropped"),
+            // Unknown: the stage has no drops right now; keep it and retry, never drop it
+            Sent::Sent | Sent::Failed | Sent::Unknown => {
               let sent_at = Instant::now();
-              unacked.insert(id.path, Unacked { from, tuple, sent_at });
+              unacked.insert(id.path, Unacked { next_stage, tuple, sent_at });
             }
           }
         }
@@ -179,25 +176,16 @@ pub async fn forwarder(
 
       _ = check.tick() => {
         let now = Instant::now();
-        let mut gone = vec![];
-        for (path, u) in unacked.iter_mut().filter(|(_, u)| now - u.sent_at >= RESEND_AFTER) {
-          match send_tuple(&topo, &mut downstreams, &u.from, &u.tuple).await {
-            Sent::Sent | Sent::Failed => u.sent_at = now,
-            Sent::Unknown => gone.push(path.clone()),
-            Sent::Last => gone.push(path.clone()),
-          }
-        }
-        for path in gone {
-          log("dropping unacked tuple with no route");
-          unacked.remove(&path);
+        for u in unacked.values_mut().filter(|u| now - u.sent_at >= RESEND_AFTER) {
+          // Last can't happen here (next_stage doesn't change, and Last outputs never get in)
+          send_tuple(&topo, &mut downstreams, u.next_stage, &u.tuple).await;
+          u.sent_at = now;
         }
       }
     }
   }
 }
 
-/// stub: last stage's outputs go to the job's output (DKVS, prefixed by dkvs_dest_file)
-// TODO: needs the dest file name, which DropSpec doesn't carry yet
-async fn write_final(dkvs: &Client, alive: &Alive, tuple: &Tuple) {}
-
-fn log(msg: &str) {}
+fn log(msg: &str) {
+  tracing::warn!("{msg}");
+}

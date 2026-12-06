@@ -1,5 +1,7 @@
 tonic::include_proto!("drainstorm.v1");
 
+pub mod audit;
+
 use std::fmt;
 
 /// cli-friendly form, e.g. for passing the mode to a drop as an arg:

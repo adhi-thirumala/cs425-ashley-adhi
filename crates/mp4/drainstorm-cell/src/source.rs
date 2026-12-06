@@ -95,4 +95,7 @@ pub async fn feed(
   }
 }
 
-fn log(msg: &str) {}
+/// everything logged here is something going wrong (or about to), so warn
+fn log(msg: &str) {
+  tracing::warn!("{msg}");
+}

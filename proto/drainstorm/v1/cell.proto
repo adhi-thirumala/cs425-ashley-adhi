@@ -23,6 +23,17 @@ message DropSpec {
   Topology topology = 4;
   // Set only for the source drop: the cell feeds it `file` line by line.
   SourceSpec source = 5;
+  // True when the eye is restarting a failed drop (same id); recorded in its audit trail.
+  bool restart = 6;
+  // Set only for final-stage drops: their output goes to the console and to DKVS under
+  // `<dkvs_dest_file>#<output_task>#<n>`. output_task is unique per final-stage drop for the run
+  // (kept across restarts, never reused after a drain), so the repl can read tasks 0, 1, ...
+  FinalOutput final_output = 7;
+}
+
+message FinalOutput {
+  string dkvs_dest_file = 1;
+  uint64 output_task = 2;
 }
 
 message SourceSpec {

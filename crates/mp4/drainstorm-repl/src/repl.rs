@@ -82,6 +82,34 @@ pub struct RainStormArgs {
 }
 
 impl RainStormArgs {
+  /// the command as it would be typed, for the leader's audit trail (spec: record the
+  /// invocation that started each run, with the exact parameters)
+  fn command_line(&self) -> String {
+    let mut words = vec![
+      "RainStorm".to_owned(),
+      self.n_stages.to_string(),
+      self.tasks_per_stage.to_string(),
+    ];
+    words.extend(self.ops.iter().cloned());
+    words.push("--input_src_file".to_owned());
+    words.push(self.input_src_file.display().to_string());
+    words.push("--dkvs_dest_file".to_owned());
+    words.push(self.dkvs_dest_file.clone());
+    if self.exactly_once {
+      words.push("--exactly_once".to_owned());
+    }
+    if self.autoscale_enabled {
+      words.push("--autoscale_enabled".to_owned());
+    }
+    for (flag, value) in [("--input_rate", self.input_rate), ("--lw", self.lw), ("--hw", self.hw)] {
+      if let Some(value) = value {
+        words.push(flag.to_owned());
+        words.push(value.to_string());
+      }
+    }
+    shlex::try_join(words.iter().map(String::as_str)).unwrap_or_else(|_| words.join(" "))
+  }
+
   fn mode(&self) -> mode::Mode {
     match (self.exactly_once, self.lw, self.hw) {
       (true, _, _) => mode::Mode::ExactlyOnce(()),
@@ -131,9 +159,11 @@ impl Handler for DrainstormEye {
 
 impl DrainstormEye {
   async fn rainstorm(&self, args: RainStormArgs) -> anyhow::Result<String> {
+    let command = args.command_line();
     let request = StartJobRequest {
       spec: Some(args.into_spec().await?),
       source_vm: self.machine_num,
+      command,
     };
     self.eye.clone().start_job(request).await?;
     Ok(format!(

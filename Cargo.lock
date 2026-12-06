@@ -654,6 +654,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "arc-swap",
+ "clap",
  "dgroup-member",
  "dkvs-client",
  "drainstorm-drop",
@@ -666,6 +667,7 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tonic-prost",
+ "tracing",
  "uuid",
 ]
 
@@ -707,6 +709,7 @@ dependencies = [
  "toml",
  "tonic",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -732,10 +735,12 @@ dependencies = [
 name = "drainstorm-shared"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "prost",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "tracing",
 ]
 
 [[package]]

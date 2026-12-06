@@ -29,6 +29,14 @@ struct Args {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
   let args = Args::parse();
+  // debug log to the console (RUST_LOG overrides the level); the leader's audit trail is
+  // separate, one file per run under audit/
+  tracing_subscriber::fmt()
+    .with_env_filter(
+      tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    )
+    .init();
   let machines = dshared::into_machines(&args.machines).await?;
   let (rates_tx, rates_rx) = mpsc::channel(64);
   let eye = Arc::new(EyeServer::new(&machines, args.cell_port, rates_tx).await?);

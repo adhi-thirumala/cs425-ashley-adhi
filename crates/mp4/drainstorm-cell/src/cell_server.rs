@@ -1,15 +1,15 @@
 use std::{
   net::SocketAddr,
   sync::{Arc, Mutex},
-  time::Duration,
+  time::{Duration, Instant},
 };
 use drainstorm_drop::socket_path;
 
 use arc_swap::ArcSwap;
 use drainstorm_shared::eye_service_client::EyeServiceClient;
 use drainstorm_shared::{
-  Ack, AckStatus, DropId, DropSpec, DropStarted, ProcessRequest, Stage, TaskDiedRequest, ToDrop,
-  Topology,
+  Ack, AckStatus, DropId, DropRate, DropSpec, DropStarted, ProcessRequest, Rejection, ReportRatesRequest,
+  Stage, TaskDiedRequest, ToDrop, Topology,
   cell_service_client::CellServiceClient,
   cell_service_server::CellService,
   drop_service_server::DropServiceServer,
@@ -30,6 +30,7 @@ use tonic::{
   Request, Response, Status, Streaming,
   transport::{Channel, Server},
 };
+use drainstorm_shared::audit::Audit;
 use uuid::Uuid;
 
 use crate::{
@@ -41,7 +42,7 @@ use crate::{
   source,
   types::{
     Alive, CellInfo, Cells, Done, DropSender, DropServerHandle, DropShared, Forward, InProgress,
-    SharedMode,
+    Rejections, SharedMode,
   },
 };
 
@@ -87,11 +88,7 @@ pub struct DCellServer {
   shared: DropShared,
   upstreams: Mutex<JoinSet<()>>,
   eye: EyeServiceClient<Channel>,
-  // rate tracking on input rate
-  // shared value - might need multiple per drop, maintaining the value in the cell
-  // add on every tuple
-  // every one second swap it with zero
-  // and i guess report to the eye?
+  rejections: Rejections,
 }
 
 impl DCellServer {
@@ -121,16 +118,24 @@ impl DCellServer {
       forward_rx,
       topology.clone(),
       cells,
-      dkvs.clone(),
-      alive.clone(),
+    ));
+
+    let drops = Arc::new(RwLock::new(Drops::default()));
+    let rejections = Rejections::default();
+    tokio::spawn(report_rates(
+      drops.clone(),
+      u64::from(info.vm),
+      eye.clone(),
+      rejections.clone(),
     ));
 
     Ok(Self {
       topology,
-      drops: Arc::new(RwLock::new(Drops::default())),
+      drops,
       info,
       upstreams: Mutex::new(JoinSet::new()),
       eye,
+      rejections,
       shared: DropShared {
         in_progress: InProgress::default(),
         forward,
@@ -147,8 +152,39 @@ async fn teardown_drop(info: DropInfo) {
   if let Some(feeder) = info.feeder {
     feeder.abort();
   }
+  info.audit.log("task stopped (killed by the cell)");
   let _ = info.kill.send(());
   let _ = info.watcher.await;
+}
+
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// ends a draining drop's input stream, waits for it to exit (killing it after DRAIN_TIMEOUT),
+/// then cleans up what its watcher skips: the drop already left `drops`, so the watcher
+/// doesn't own its socket (and it reports a "death" the eye ignores, since it's not live)
+async fn finish_drain(id: Uuid, info: DropInfo, in_progress: InProgress) {
+  let DropInfo {
+    sender,
+    kill,
+    mut watcher,
+    feeder,
+    audit,
+    ..
+  } = info;
+  if let Some(feeder) = feeder {
+    feeder.abort();
+  }
+  drop(sender);
+  if tokio::time::timeout(DRAIN_TIMEOUT, &mut watcher).await.is_err() {
+    log(&format!("drop {id} didn't finish draining in {DRAIN_TIMEOUT:?}; killing it"));
+    audit.log(format_args!("drain timed out after {DRAIN_TIMEOUT:?}; killed"));
+    let _ = kill.send(());
+    let _ = watcher.await;
+  } else {
+    audit.log("task drained and exited");
+  }
+  let _ = tokio::fs::remove_file(socket_path(&id)).await;
+  in_progress.lock().unwrap().remove(&id);
 }
 
 async fn watch_drop(
@@ -162,6 +198,7 @@ async fn watch_drop(
   drops: Arc<RwLock<Drops>>,
   in_progress: InProgress,
   mut eye: EyeServiceClient<Channel>,
+  audit: Arc<Audit>,
 ) {
   let died = tokio::select! {
     _ = kill => {
@@ -172,6 +209,7 @@ async fn watch_drop(
     }
     status = child.wait() => {
       log(&format!("drop {id} exited on its own: {status:?}"));
+      audit.log(format_args!("task exited on its own: {status:?}"));
       true
     }
   };
@@ -186,8 +224,6 @@ async fn watch_drop(
   }
 
   if died {
-    // retrying is safe: the eye ignores a report unless vm + pid match the drop's current run,
-    // so a repeated or late report can't bury a replacement that reuses this drop's id
     let mut backoff = Duration::from_millis(100);
     loop {
       let request = Request::new(TaskDiedRequest {
@@ -211,6 +247,53 @@ async fn watch_drop(
   }
 }
 
+const RATE_PERIOD: Duration = Duration::from_secs(1);
+
+/// every RATE_PERIOD, reports each local drop's input rate (tuples/sec), and the duplicates
+/// rejected since the last report, to the eye
+async fn report_rates(
+  drops: Arc<RwLock<Drops>>,
+  vm: u64,
+  mut eye: EyeServiceClient<Channel>,
+  rejections: Rejections,
+) {
+  let mut tick = tokio::time::interval(RATE_PERIOD);
+  let mut last = Instant::now();
+  loop {
+    tick.tick().await;
+    let now = Instant::now();
+    let secs = (now - last).as_secs_f64();
+    last = now;
+
+    // rates are sent in every mode (the leader's audit trail logs every task's rate each second;
+    // the eye only autoscales on them in autoscale mode)
+    let rates: Vec<_> = drops
+      .read()
+      .await
+      .take_counts()
+      .into_iter()
+      .map(|(id, n)| DropRate {
+        id: Some(DropId {
+          uuid: id.as_bytes().to_vec(),
+        }),
+        tuples_per_sec: n as f64 / secs,
+      })
+      .collect();
+    let rejections = std::mem::take(&mut *rejections.lock().unwrap());
+    if rates.is_empty() && rejections.is_empty() {
+      continue;
+    }
+    let request = ReportRatesRequest {
+      vm,
+      rates,
+      rejections,
+    };
+    if let Err(e) = eye.report_rates(request).await {
+      log(&format!("failed to report rates: {e}"));
+    }
+  }
+}
+
 fn get_uuid(drop_id: DropId) -> Result<Uuid, Status> {
   Ok(
     uuid::Uuid::from_slice(&drop_id.uuid)
@@ -218,20 +301,25 @@ fn get_uuid(drop_id: DropId) -> Result<Uuid, Status> {
   )
 }
 
-/// a just-started drop: its server, process, tuple channel, and what to tell the eye
 struct NewDrop {
   server: DropServerHandle,
   child: Child,
   sender: DropSender,
   started: DropStarted,
+  audit: Arc<Audit>,
 }
 
 async fn create_drop(
   id: Uuid,
+  next_stage: usize,
   stage: Stage,
   mode: Mode,
   shared: DropShared,
+  final_output: Option<(String, u64)>,
 ) -> Result<NewDrop, Status> {
+  let audit = Arc::new(
+    Audit::create(&format!("task_{id}")).map_err(|e| Status::internal(format!("can't create audit trail: {e}")))?,
+  );
   let socket_path = socket_path(&id);
   match tokio::fs::remove_file(&socket_path).await {
     Ok(()) => {}
@@ -243,7 +331,12 @@ async fn create_drop(
   let drop_server = tokio::spawn(
     Server::builder()
       .add_service(DropServiceServer::new(DDropServer::new(
-        id, receiver, shared,
+        id,
+        next_stage,
+        receiver,
+        shared,
+        audit.clone(),
+        final_output,
       )))
       .serve_with_incoming(UnixListenerStream::new(UnixListener::bind(&socket_path)?)),
   );
@@ -277,8 +370,9 @@ async fn create_drop(
     sender,
     started: DropStarted {
       pid,
-      audit_file: "".to_string(),
+      audit_file: audit.path().display().to_string(),
     },
+    audit,
   })
 }
 
@@ -298,9 +392,14 @@ impl CellService for DCellServer {
       .ok_or_else(|| Status::invalid_argument("Missing mode"))?
       .mode
       .ok_or_else(|| Status::invalid_argument("Missing mode?????"))?;
-    let topology = info
-      .topology
-      .ok_or_else(|| Status::invalid_argument("Missing topology"))?;
+    let topology = Topo::new(
+      info
+        .topology
+        .ok_or_else(|| Status::invalid_argument("Missing topology"))?,
+    );
+    let next_stage = topology
+      .next_stage_of(&id)
+      .ok_or_else(|| Status::invalid_argument("drop is not in the topology it was started with"))?;
     // opened before spawning so a bad path fails start_job instead of a background task
     let source = match info.source {
       Some(spec) => Some((source::open(&spec.file).await?, spec)),
@@ -312,20 +411,36 @@ impl CellService for DCellServer {
       teardown_drop(old).await;
     }
 
-    // always replay, even if this cell already knows the drop: a restarted drop keeps its id, so
-    // runs on other cells may have logged inputs since this cell last hosted it. merged, not
-    // replaced, so inputs marked here whose log write failed aren't forgotten
     let replayed = replay_log(&id, &self.shared.dkvs, &self.shared.alive).await?;
+    let replayed_count = replayed.len();
     self.shared.done.lock().unwrap().entry(id).or_default().extend(replayed);
 
+    let (exe, args) = (stage.exe.clone(), stage.args.clone());
     let NewDrop {
       server,
       child,
       sender,
       started,
-    } = create_drop(id, stage, mode.clone(), self.shared.clone())
+      audit,
+    } = create_drop(
+      id,
+      next_stage,
+      stage,
+      mode.clone(),
+      self.shared.clone(),
+      info
+        .final_output
+        .map(|f| (f.dkvs_dest_file, f.output_task)),
+    )
       .await
       .map_err(|e| Status::internal(format!("Failed to start drop: {e}")))?;
+    audit.log(format_args!(
+      "task {} {id}: vm {} pid {} op_exe {exe:?} args {args:?} mode {mode}; {replayed_count} \
+       processed inputs replayed from its DKVS log",
+      if info.restart { "restarted" } else { "started" },
+      self.info.vm,
+      started.pid,
+    ));
     let feeder = source.map(|(lines, spec)| {
       tokio::spawn(source::feed(
         spec,
@@ -336,7 +451,7 @@ impl CellService for DCellServer {
       ))
     });
 
-    self.topology.store(Arc::new(Topo::new(topology)));
+    self.topology.store(Arc::new(topology));
     self.shared.mode.store(Arc::new(mode));
 
     let mut drops = self.drops.write().await;
@@ -353,6 +468,7 @@ impl CellService for DCellServer {
       self.drops.clone(),
       self.shared.in_progress.clone(),
       self.eye.clone(),
+      audit.clone(),
     ));
     drops.add(
       id,
@@ -362,6 +478,8 @@ impl CellService for DCellServer {
         watcher,
         instance,
         feeder,
+        received: Default::default(),
+        audit,
       },
     );
 
@@ -382,9 +500,35 @@ impl CellService for DCellServer {
     Ok(().into())
   }
 
-  // graceful stop
+  // graceful stop (autoscale scale-down). the eye has already taken the drop out of the
+  // topology, so upstream sends new tuples elsewhere; this lets the drop finish what it was
+  // already given (in autoscale mode those tuples are acked, so they must not be lost)
   async fn drain(&self, request: Request<DropId>) -> Result<Response<()>, Status> {
-    todo!()
+    let id = get_uuid(request.into_inner())?;
+    // removed under the write lock, which waits out any handle_from_cell mid-feed (they feed
+    // under the read lock), so nothing can be queued after Drain. from now on tuples for this
+    // drop get WrongCell and are resent upstream under the new topology
+    let info = self
+      .drops
+      .write()
+      .await
+      .remove(&id)
+      .ok_or_else(|| Status::not_found("No such drop"))?;
+    // the drop processes everything queued before this, flushes its outputs, and exits once
+    // the stream ends (when `info.sender`, the last sender, is dropped in finish_drain)
+    if info
+      .sender
+      .send(Ok(ToDrop {
+        msg: Some(to_drop::Msg::Drain(())),
+      }))
+      .await
+      .is_err()
+    {
+      log(&format!("drop {id} was already gone when drained"));
+    }
+    // returns now: working through the queue can outlast the eye's RPC timeout
+    tokio::spawn(finish_drain(id, info, self.shared.in_progress.clone()));
+    Ok(().into())
   }
 
   async fn update_topology(&self, request: Request<Topology>) -> Result<Response<()>, Status> {
@@ -433,8 +577,9 @@ impl CellService for DCellServer {
         let in_progress = self.shared.in_progress.clone();
         let mode = self.shared.mode.clone();
         let done = self.shared.done.clone();
+        let rejections = self.rejections.clone();
         async move {
-          handle_from_cell(incoming, drops, outgoing, in_progress, mode, done).await;
+          handle_from_cell(incoming, drops, outgoing, in_progress, mode, done, rejections).await;
         }
       });
     }
@@ -450,6 +595,7 @@ async fn handle_from_cell(
   in_progress: InProgress,
   mode: SharedMode,
   done: Done,
+  rejections: Rejections,
 ) {
   // "A clean end [to the stream] gives you None"
   while let Some(req) = incoming.next().await {
@@ -473,7 +619,7 @@ async fn handle_from_cell(
       log("bad dest id");
       continue;
     };
-    let Some(to_drop) = drops.read().await.sender(&id) else {
+    let Some(audit) = drops.read().await.audit(&id) else {
       log("no local drop for dest");
       let ack = Ack {
         id: Some(tuple_id),
@@ -486,20 +632,7 @@ async fn handle_from_cell(
       continue;
     };
 
-    // also do autoscaling rate tracking here, "within 3 seconds"
-
     let exactly_once = matches!(**mode.load(), Mode::ExactlyOnce(()));
-
-    if !exactly_once {
-      let ack = Ack {
-        id: Some(tuple_id.clone()),
-        status: AckStatus::Ok as i32,
-      };
-      if outgoing.send(Ok(ack)).await.is_err() {
-        log("upstream ack stream closed");
-        break;
-      }
-    }
 
     let duplicate = {
       let mut in_progress = in_progress.lock().unwrap();
@@ -523,6 +656,23 @@ async fn handle_from_cell(
         None
       }
     };
+    // spec: every rejected duplicate goes in the task's audit trail, and (with the vm and task
+    // that rejected it) in the leader's, which report_rates sends it on to
+    if let Some(processed) = duplicate {
+      let reason = if processed { "already processed" } else { "already in progress" };
+      audit.log(format_args!(
+        "rejected duplicate {:?} key={:?}: {reason}",
+        tuple_id.path, tuple.key
+      ));
+      rejections.lock().unwrap().push(Rejection {
+        id: Some(DropId {
+          uuid: id.as_bytes().to_vec(),
+        }),
+        tuple: Some(tuple_id.clone()),
+        key: tuple.key.clone(),
+        reason: reason.to_owned(),
+      });
+    }
     match duplicate {
       Some(true) => {
         let ack = Ack {
@@ -539,19 +689,52 @@ async fn handle_from_cell(
       None => {}
     }
 
-    let sent = to_drop
-      .send(Ok(ToDrop {
-        msg: Some(to_drop::Msg::Tuple(tuple)),
-      }))
-      .await;
-    if sent.is_err() {
-      log("drop's channel closed");
+    // fed while holding the drops read lock: drain takes the write lock to remove the drop
+    // before queueing Drain, so no tuple can land behind Drain (where the drop would ignore it)
+    let fed = {
+      let drops = drops.read().await;
+      match drops.feed(&id) {
+        // stopped or drained since the check above
+        None => false,
+        Some((to_drop, received)) => {
+          let sent = to_drop
+            .send(Ok(ToDrop {
+              msg: Some(to_drop::Msg::Tuple(tuple)),
+            }))
+            .await
+            .is_ok();
+          if sent {
+            received.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+          }
+          sent
+        }
+      }
+    };
+    if !fed {
+      // not acked, so upstream resends it (routed by the then-current topology)
+      log("drop gone before the tuple could be fed");
       if let Some(this_drop) = in_progress.lock().unwrap().get_mut(&id) {
         this_drop.remove(&tuple_id.path);
       }
       continue;
     }
+
+    // this accomplishes at-least-once: acked once it's in the drop's queue (so a drain, which
+    // lets the drop finish its queue, can't lose it), not before
+    if !exactly_once {
+      let ack = Ack {
+        id: Some(tuple_id),
+        status: AckStatus::Ok as i32,
+      };
+      if outgoing.send(Ok(ack)).await.is_err() {
+        log("upstream ack stream closed");
+        break;
+      }
+    }
   }
 }
 
-fn log(msg: &str) {}
+/// everything logged here is something going wrong (or about to), so warn
+fn log(msg: &str) {
+  tracing::warn!("{msg}");
+}
