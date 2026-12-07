@@ -3,7 +3,7 @@
 
 // measurement data: bench/results.jsonl, written by bench/run_bench.py (see bench/benchmarks.typ
 // for the full setup, every raw run, and the correctness check)
-#let runs = parse-runs(read("bench/results.jsonl")) + as-v1(parse-runs(read("bench/results_v1_unoptimized.jsonl")))
+#let runs = parse-runs(read("bench/results.jsonl"))
 
 #set text(size: 12pt)
 #set page(
@@ -24,6 +24,7 @@
 
 
 = Design
+In theme with 
 Our design is composed of an Eye (resource manager), Cells at each VM (node managers), and Drops (tasks).
 
 adhi discusses the Eye
@@ -40,7 +41,8 @@ ashley does this i think
 // drainstorm-cell/src/durable_log.rs: P/O/A lines, one key per batch, replay on restart)
 
 = LLM use
-the heart does this
+We used the LLM to do benchmarking and to write some boilerplate for MP4. We found that the MP benchmarking was quite enjoyable since we had LLMs, and it allowed us to explore more ideas to determine our performance. We think that the usage of LLMs for this purpose was very helpful, and the course could perhaps even increase our requirements since we have LLMs in this case. It wrote lots of nonsense during the weeds of MP4. We found lots of instances of it writing non idiomatic code, and writing small functions that it used once. We found that we got good results by asking it to write in the style of our previous code.
+
 
 = Measurements
 claude does this
@@ -50,11 +52,9 @@ claude does this
 // throughput is measured). The facts are in bench/benchmarks.typ "Setup". =====
 
 #figure(
-  stack(spacing: 6pt,
-    grid(columns: 2, gutter: 10pt,
-      tput-chart(runs, "input_tput", [Input lines / s], legend: false, width: 6.3cm, height: 4.6cm),
-      tput-chart(runs, "output_tput", [Output tuples / s], legend: false, width: 6.3cm, height: 4.6cm),
-    ),
+  stack(spacing: 10pt,
+    tput-chart(runs, "input_tput", [Input lines / s], legend: false, width: 14cm, height: 7cm),
+    tput-chart(runs, "output_tput", [Output tuples / s], legend: false, width: 14cm, height: 7cm),
     text(9pt, legend-row(runs)),
   ),
   caption: [Input and output throughput per application: mean of 3 runs, error bars ±1 sample std dev; labels above RainStorm bars give the speedup over Spark. C1/C2: Chicago crimes 2019–2024 (1.45 M lines); S1/S2: Seattle crimes 2008–present (1.58 M lines).],

@@ -6,7 +6,7 @@
 #set text(size: 9.5pt)
 #show heading: set text(size: 12pt)
 
-#let runs = parse-runs(read("results.jsonl")) + as-v1(parse-runs(read("results_v1_unoptimized.jsonl")))
+#let runs = parse-runs(read("results.jsonl"))
 #let failed = read("results.jsonl").split("\n").filter(l => l.trim() != "").map(l => json(bytes(l))).filter(r => not r.ok)
 #let small = parse-runs(read("results_small.jsonl"))
 
@@ -23,7 +23,7 @@
   table.header([App], [Dataset], [Stages]),
   ..apps.map(a => ([#a.id], [#a.dataset], a.desc)).flatten(),
 )
-- RainStorm: source on VM1 reads the CSV from local disk unthrottled (no INPUT_RATE); 3 `grep` + 3 `count_by_column`/`fields` drops placed round-robin on VMs 2–7; final output stored in DKVS (N = 3, R = 2, W = 2, strong consistency). Tuples move in batches (source: 512 lines per message, at most 16,384 unacked; DKVS log/output writes: up to 1,024 tuples or 50 ms per write; each forwarder stops taking outputs at 16,384 unacked). Aggregate stages routed by `--partition-column`. Exactly-once runs log processed inputs, sent outputs and acks to DKVS before acking; "no exactly-once" runs ack on receipt and log nothing. "Before optimizing" = the same apps on the code before the throughput work below (results_v1_unoptimized.jsonl).
+- RainStorm: source on VM1 reads the CSV from local disk unthrottled (no INPUT_RATE); 3 `grep` + 3 `count_by_column`/`fields` drops placed round-robin on VMs 2–7; final output stored in DKVS (N = 3, R = 2, W = 2, strong consistency). Tuples move in batches (source: 512 lines per message, at most 16,384 unacked; DKVS log/output writes: up to 1,024 tuples or 50 ms per write; each forwarder stops taking outputs at 16,384 unacked). Aggregate stages routed by `--partition-column`. Exactly-once runs log processed inputs, sent outputs and acks to DKVS before acking; "no exactly-once" runs ack on receipt and log nothing.
 - Spark 4.3.0 standalone (master on VM1, a worker on every VM), Hadoop 3.5.0 HDFS (namenode VM1, datanode on every VM, replication 3), Java 21. Structured Streaming reads the dataset from HDFS split into 30 files, 3 files per micro-batch (3 input tasks), `trigger(availableNow)`; 6 executor cores total (1 per executor, 1 GiB), 3 shuffle partitions. Count apps: update mode, `foreachBatch` writes each batch's changed counts to HDFS (overwrite per batch id, idempotent). Fields apps: append mode, file sink on HDFS. Both checkpointed to HDFS (exactly-once).
 - Output tuples are not the same thing in both systems for the count apps: RainStorm emits a key's running count for every input tuple, Spark emits each changed key once per micro-batch. Input lines/s compares the two directly.
 - Metric: wall = first input to last output. RainStorm: leader audit "run started" to the last `output` line in the final-stage tasks' audit trails. Spark: `query.start()` to query termination (JVM and SparkSession startup excluded). Throughput = rows / wall. Each point: mean over runs, ± = sample std dev.
