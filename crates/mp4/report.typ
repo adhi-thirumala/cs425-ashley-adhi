@@ -40,12 +40,12 @@
 #figure(
   stack(spacing: 6pt,
     grid(columns: 2, gutter: 10pt,
-      tput-chart(runs, "input_tput", [Input lines / s], log: true, legend: false, width: 6.3cm, height: 4.6cm),
-      tput-chart(runs, "output_tput", [Output tuples / s], log: true, legend: false, width: 6.3cm, height: 4.6cm),
+      tput-chart(runs, "input_tput", [Input lines / s], legend: false, width: 6.3cm, height: 4.6cm),
+      tput-chart(runs, "output_tput", [Output tuples / s], legend: false, width: 6.3cm, height: 4.6cm),
     ),
     text(9pt, legend-row(runs)),
   ),
-  caption: [Input and output throughput per application (log scale): mean of 3 runs, error bars ±1 sample std dev. C1/C2: Chicago crimes 2019–2024 (1.45 M lines); S1/S2: Seattle crimes 2008–present (1.58 M lines).],
+  caption: [Input and output throughput per application: mean of 3 runs, error bars ±1 sample std dev; labels above RainStorm bars give the speedup over Spark. C1/C2: Chicago crimes 2019–2024 (1.45 M lines); S1/S2: Seattle crimes 2008–present (1.58 M lines).],
 )
 
 // ===== YOU WRITE: discussion: trends, whether they match what you expected, and why

@@ -29,8 +29,8 @@
 - Metric: wall = first input to last output. RainStorm: leader audit "run started" to the last `output` line in the final-stage tasks' audit trails. Spark: `query.start()` to query termination (JVM and SparkSession startup excluded). Throughput = rows / wall. Each point: mean over runs, ± = sample std dev.
 
 == Throughput
-#figure(tput-chart(runs, "input_tput", [Input lines processed / s], log: true), caption: [Input throughput (log scale), mean ± 1 sample std dev.])
-#figure(tput-chart(runs, "output_tput", [Output tuples / s], log: true), caption: [Output throughput (log scale), mean ± 1 sample std dev.])
+#figure(tput-chart(runs, "input_tput", [Input lines processed / s]), caption: [Input throughput, mean ± 1 sample std dev; bar labels: speedup over Spark.])
+#figure(tput-chart(runs, "output_tput", [Output tuples / s]), caption: [Output throughput, mean ± 1 sample std dev; bar labels: speedup over Spark.])
 
 #summary-table(runs)
 
@@ -82,7 +82,7 @@ On the code before optimizing, RainStorm with exactly-once off finished C1 and C
 
 == Smaller datasets (first round, not used in the report)
 Same applications and setup on Chicago 2024 only (259,706 rows) and Seattle 2020–2024 (422,457 rows); results_small.jsonl. RainStorm finished these in 4–20 s, short of the spec's "several tens of seconds", so the datasets above replaced them.
-#figure(tput-chart(small, "input_tput", [Input lines processed / s], log: true), caption: [Smaller datasets: input throughput (log scale), mean ± 1 sample std dev.])
+#figure(tput-chart(small, "input_tput", [Input lines processed / s]), caption: [Smaller datasets: input throughput, mean ± 1 sample std dev; bar labels: speedup over Spark.])
 #summary-table(small)
 Correctness: #for a in ("C1", "S1") [#a final counts #{ if counts-agree(small, a) == true [identical] else [*differ*] } across all #small.filter(r => r.app == a).len() runs. ]
 
