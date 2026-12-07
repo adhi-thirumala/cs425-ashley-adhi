@@ -34,6 +34,12 @@
 #let group(runs, system, app) = runs.filter(r => r.system == system and r.app == app)
 #let present-systems(runs) = systems.filter(s => runs.any(r => r.system == s.id))
 
+// "3.0×": one decimal even when it rounds to a whole number
+#let speedup(r) = {
+  let s = str(calc.round(r, digits: 1))
+  [#if s.contains(".") { s } else { s + ".0" }×]
+}
+
 // grouped bars, one group per app, one bar per system; mean with ±1 sample std dev error bars.
 // Each non-Spark bar is labeled with its speedup over Spark on that app (mean / Spark mean).
 // legend: false leaves it out (see legend-row for a shared one under several charts)
@@ -61,7 +67,7 @@
         ..if s.id != "spark" {
           range(apps.len()).filter(i => st.at(i).n > 0 and spark.at(i).n > 0).map(i =>
             lq.place(xs.at(i), st.at(i).mean + st.at(i).sd, align: bottom,
-              pad(bottom: 2pt, text(size: 6pt)[#calc.round(st.at(i).mean / spark.at(i).mean, digits: 1)×])))
+              pad(bottom: 2pt, text(size: 6pt, speedup(st.at(i).mean / spark.at(i).mean)))))
         } else { () },
       )
     }).flatten(),

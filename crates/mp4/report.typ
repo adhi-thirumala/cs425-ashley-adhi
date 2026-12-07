@@ -22,16 +22,28 @@
   number-align: right,
 )
 
+
 = Design
+Our design is composed of an Eye (resource manager), Cells at each VM (node managers), and Drops (tasks).
+
+adhi discusses the Eye
+
+ashley discusses the Cells
+
+adhi discusses the drop
+
 
 = MP3/DKVS Use
+ashley does this i think
 
 // TODO: write about durable logging (the per-drop DKVS log design at the top of
 // drainstorm-cell/src/durable_log.rs: P/O/A lines, one key per batch, replay on restart)
 
 = LLM use
+the heart does this
 
 = Measurements
+claude does this
 
 // ===== YOU WRITE: the two datasets (source + link, size, what a row is) and the four
 // applications (C1, C2, S1, S2), plus the setup (10 VMs, 3 tasks per stage, Spark config, how
