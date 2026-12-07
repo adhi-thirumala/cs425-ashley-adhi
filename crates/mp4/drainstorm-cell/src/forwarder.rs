@@ -7,10 +7,13 @@ use std::{
 use arc_swap::ArcSwap;
 use dgroup_member::types::Member;
 use dkvs_client::Client;
-use drainstorm_shared::{Ack, AckStatus, ProcessRequest, Tuple, cell_service_client::CellServiceClient};
+use drainstorm_shared::{
+  Ack, AckStatus, DropId, ProcessRequest, Tuple, cell_service_client::CellServiceClient, tid::Tid,
+};
 use tokio::{sync::mpsc, time::Instant};
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::transport::Channel;
+use rustc_hash::FxHashMap;
 use uuid::Uuid;
 
 use crate::{
@@ -35,13 +38,6 @@ struct Unacked {
 enum StreamEvent {
   Ack { ack: Ack, generation: u64 },
   Closed { vm: u64, generation: u64 },
-}
-
-enum Sent {
-  Sent,
-  Failed,
-  Last,
-  Unknown,
 }
 
 struct Downstreams {
@@ -113,27 +109,53 @@ fn open_stream(
   tx
 }
 
-async fn send_tuple(topo: &ArcSwap<Topo>, downstreams: &mut Downstreams, next_stage: usize, tuple: &Tuple) -> Sent {
-  // cloned out so the ArcSwap guard isn't held across the send
-  let dest = match topo.load().route(next_stage, tuple) {
-    Route::Next(dest) => dest.clone(),
-    Route::Last => return Sent::Last,
-    Route::Unknown => return Sent::Unknown,
-  };
-  let req = ProcessRequest {
-    dest: dest.id,
-    tuple: Some(tuple.clone()),
-  };
-  if downstreams.send(dest.vm, req).await {
-    Sent::Sent
-  } else {
-    Sent::Failed
+/// Sends `tuples` (all bound for stage `next_stage`) under the current topology: one
+/// ProcessRequest per destination drop. Tuples with no destination (the stage has no drops right
+/// now, or is past the last stage) are left for the next resend; `Last` ones are returned.
+async fn send_batch<'a>(
+  topo: &ArcSwap<Topo>,
+  downstreams: &mut Downstreams,
+  next_stage: usize,
+  tuples: impl Iterator<Item = &'a Tuple>,
+) -> usize {
+  // keyed by (vm, drop uuid): no allocation per tuple; `tuple.clone()` is three reference counts
+  let mut by_dest: HashMap<(u64, [u8; 16]), (Option<DropId>, Vec<Tuple>)> = HashMap::new();
+  let mut last = 0;
+  {
+    // the ArcSwap guard isn't held across the sends below
+    let topo = topo.load();
+    for tuple in tuples {
+      match topo.route(next_stage, tuple) {
+        Route::Next(dest) => {
+          let uuid = dest.id.as_ref().and_then(|id| <[u8; 16]>::try_from(&id.uuid[..]).ok());
+          let key = (dest.vm, uuid.unwrap_or_default());
+          by_dest
+            .entry(key)
+            .or_insert_with(|| (dest.id.clone(), Vec::new()))
+            .1
+            .push(tuple.clone());
+        }
+        Route::Last => last += 1,
+        Route::Unknown => {}
+      }
+    }
   }
+  for ((vm, _), (dest, tuples)) in by_dest {
+    // a failed send is retried by the resend timer, like a lost one
+    downstreams.send(vm, ProcessRequest { dest, tuples }).await;
+  }
+  last
 }
 
 fn settle(outstanding: &Outstanding, n: u64) {
   outstanding.fetch_sub(n, Ordering::Relaxed);
 }
+
+/// While this many outputs await acks, the forwarder takes no new ones: the drops' batchers then
+/// block handing it more, which stops them acking their inputs, which holds back upstream and
+/// finally the source. Keeps queues short, so tuples are acked well within RESEND_AFTER instead of
+/// waiting in queues long enough to be resent.
+const MAX_UNACKED: usize = 16384;
 
 /// sends every drop's outputs on to the next stage and resends them until acked. exactly-once
 /// acks are passed to `ack_logger`, which records them in the sending drop's DKVS log
@@ -152,12 +174,12 @@ pub async fn forwarder(
     first_live: 0,
     events: events_tx,
   };
-  let mut unacked: HashMap<Vec<u64>, Unacked> = HashMap::new();
+  let mut unacked: FxHashMap<Tid, Unacked> = FxHashMap::default();
   let mut check = tokio::time::interval(RESEND_CHECK);
 
   loop {
     tokio::select! {
-      output = outputs.recv() => {
+      output = outputs.recv(), if unacked.len() < MAX_UNACKED => {
         let (from, next_stage, tuples, track) = match output {
           None => break,
           Some(Forward::Output { from, next_stage, tuples, track }) => (from, next_stage, tuples, track),
@@ -177,39 +199,41 @@ pub async fn forwarder(
           }
         };
 
+        let last = send_batch(&topo, &mut downstreams, next_stage, tuples.iter()).await;
+        if last > 0 {
+          // final-stage drops store their own output (Batcher), so this shouldn't happen
+          log("final output reached the forwarder; dropped");
+          settle(&outstanding, tuples.len() as u64);
+          continue;
+        }
+        let sent_at = Instant::now();
         for tuple in tuples {
-          let Some(id) = tuple.id.clone() else {
+          let Some(id) = Tid::from_wire(&tuple.id) else {
             log("output tuple missing id");
             settle(&outstanding, 1);
             continue;
           };
-          match send_tuple(&topo, &mut downstreams, next_stage, &tuple).await {
-            // final-stage drops store their own output (handle_from_drop), so this shouldn't happen
-            Sent::Last => {
-              log("final output reached the forwarder; dropped");
-              settle(&outstanding, 1);
-            }
-            // Unknown: the stage has no drops right now; keep it and retry, never drop it
-            Sent::Sent | Sent::Failed | Sent::Unknown => {
-              let sent_at = Instant::now();
-              let unacked_tuple = Unacked { from, track, next_stage, tuple, sent_at };
-              // the same output again (its input was reprocessed): counted once, kept once
-              if unacked.insert(id.path, unacked_tuple).is_some() {
-                settle(&outstanding, 1);
-              }
-            }
+          // the same output again (its input was reprocessed): counted once, kept once
+          if unacked.insert(id, Unacked { from, track, next_stage, tuple, sent_at }).is_some() {
+            settle(&outstanding, 1);
           }
         }
       }
 
       Some(event) = events.recv() => match event {
         StreamEvent::Ack { generation, .. } if !downstreams.live(generation) => {}
-        StreamEvent::Ack { ack: Ack { id: Some(id), status }, .. } if status == AckStatus::Ok as i32 => {
-          if let Some(u) = unacked.remove(&id.path) {
-            settle(&outstanding, 1);
-            if u.track {
-              let _ = acked.send(AckLog::Acked(u.from, id.path));
+        StreamEvent::Ack { ack: Ack { ids, status }, .. } if status == AckStatus::Ok as i32 => {
+          let mut to_log: HashMap<Uuid, Vec<Tid>> = HashMap::new();
+          for tid in ids.iter().filter_map(|id| Tid::from_wire(id)) {
+            if let Some(u) = unacked.remove(&tid) {
+              settle(&outstanding, 1);
+              if u.track {
+                to_log.entry(u.from).or_default().push(tid);
+              }
             }
+          }
+          for (from, paths) in to_log {
+            let _ = acked.send(AckLog::Acked(from, paths));
           }
         }
         StreamEvent::Ack { .. } => {}
@@ -218,10 +242,14 @@ pub async fn forwarder(
 
       _ = check.tick() => {
         let now = Instant::now();
+        let mut due: HashMap<usize, Vec<&mut Unacked>> = HashMap::new();
         for u in unacked.values_mut().filter(|u| now - u.sent_at >= RESEND_AFTER) {
-          // Last can't happen here (next_stage doesn't change, and Last outputs never get in)
-          send_tuple(&topo, &mut downstreams, u.next_stage, &u.tuple).await;
           u.sent_at = now;
+          due.entry(u.next_stage).or_default().push(u);
+        }
+        for (next_stage, us) in due {
+          // Last can't happen here (next_stage doesn't change, and Last outputs never get in)
+          send_batch(&topo, &mut downstreams, next_stage, us.into_iter().map(|u| &u.tuple)).await;
         }
       }
     }
@@ -229,8 +257,8 @@ pub async fn forwarder(
 }
 
 pub enum AckLog {
-  /// drop `from`'s output `path` was acked by the next stage
-  Acked(Uuid, Vec<u64>),
+  /// drop `from`'s outputs `tids` were acked by the next stage
+  Acked(Uuid, Vec<Tid>),
   /// drop `from` died: flush what's buffered for it and close its writer, so a run restarted on
   /// this cell counts the batches afresh
   Forget(Uuid),
@@ -263,10 +291,12 @@ pub async fn ack_logger(
     tokio::select! {
       msg = acks.recv() => match msg {
         None => break,
-        Some(AckLog::Acked(from, path)) => {
+        Some(AckLog::Acked(from, tids)) => {
           let (lines, n) = buffered.entry(from).or_default();
-          encode_acked(&path, lines);
-          *n += 1;
+          for tid in &tids {
+            encode_acked(tid, lines);
+          }
+          *n += tids.len();
           if *n >= batch.max_entries {
             let (lines, _) = buffered.remove(&from).unwrap_or_default();
             flush(from, lines, &mut writers).await;

@@ -1,5 +1,5 @@
 use std::{
-  collections::{HashMap, HashSet},
+  collections::HashMap,
   path::PathBuf,
   sync::{
     Arc, Mutex,
@@ -9,9 +9,10 @@ use std::{
 };
 
 use drainstorm_shared::{
-  Ack, Rejection, ToDrop, Tuple, cell_service_client::CellServiceClient, mode::Mode,
+  Ack, Rejection, ToDrop, Tuple, cell_service_client::CellServiceClient, mode::Mode, tid::Tid,
 };
 use arc_swap::ArcSwap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use dgroup_member::types::Member;
 use dkvs_client::Client;
 use tokio::{sync::mpsc, task::JoinHandle};
@@ -47,10 +48,12 @@ pub type DropSender = mpsc::Sender<Result<ToDrop, Status>>;
 pub type DropReceiver = mpsc::Receiver<Result<ToDrop, Status>>;
 pub type DropServerHandle = JoinHandle<Result<(), tonic::transport::Error>>;
 
-pub type Done = Arc<Mutex<HashMap<Uuid, HashSet<Vec<u64>>>>>;
+/// per-tuple maps and sets are keyed by `Tid` (a Copy value: no allocation per insert) and use
+/// FxHash: SipHash showed up in the cell's profile, and tuple ids come from our own pipeline
+pub type Done = Arc<Mutex<HashMap<Uuid, FxHashSet<Tid>>>>;
 
 pub type AckSender = mpsc::Sender<Result<Ack, Status>>;
-pub type InProgress = Arc<Mutex<HashMap<Uuid, HashMap<Vec<u64>, AckSender>>>>;
+pub type InProgress = Arc<Mutex<HashMap<Uuid, FxHashMap<Tid, AckSender>>>>;
 
 pub enum Forward {
   /// drop `from`'s outputs, and the stage they go to (fixed when the drop starts, so outputs still

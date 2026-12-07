@@ -47,9 +47,10 @@ message DropStarted {
   string audit_file = 2;
 }
 
+// A batch of tuples for one drop.
 message ProcessRequest {
   DropId dest = 1;
-  Tuple tuple = 2;
+  repeated Tuple tuples = 2;
 }
 
 enum AckStatus {
@@ -59,7 +60,9 @@ enum AckStatus {
   ACK_STATUS_WRONG_CELL = 2;
 }
 
+// Acks for a batch of tuples, all with the same status.
 message Ack {
-  TupleId id = 1;
+  // wire tuple ids (see TupleId)
+  repeated bytes ids = 1;
   AckStatus status = 2;
 }

@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow.workspace = true
+bytes.workspace = true
 dkvs-client.workspace = true
 drainstorm-shared.workspace = true
 hyper-util.workspace = true

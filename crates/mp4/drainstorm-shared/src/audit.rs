@@ -54,11 +54,22 @@ impl Audit {
   /// appends `<ISO timestamp> <msg>`. a failed write is only traced: auditing must never stop
   /// the task
   pub fn log(&self, msg: impl Display) {
-    let line = format!(
-      "{} {msg}\n",
-      Local::now().to_rfc3339_opts(SecondsFormat::Millis, false)
-    );
-    if let Err(e) = self.file.lock().unwrap().write_all(line.as_bytes()) {
+    self.log_all(std::iter::once(msg));
+  }
+
+  /// appends one `<ISO timestamp> <msg>` line per message, all with the same timestamp, in a
+  /// single write (e.g. every output of a batch: one syscall instead of one per tuple)
+  pub fn log_all<M: Display>(&self, msgs: impl IntoIterator<Item = M>) {
+    use std::fmt::Write as _;
+    let stamp = Local::now().to_rfc3339_opts(SecondsFormat::Millis, false);
+    let mut text = String::new();
+    for msg in msgs {
+      let _ = writeln!(text, "{stamp} {msg}");
+    }
+    if text.is_empty() {
+      return;
+    }
+    if let Err(e) = self.file.lock().unwrap().write_all(text.as_bytes()) {
       tracing::warn!("failed to write audit trail {}: {e}", self.path.display());
     }
   }

@@ -5,22 +5,36 @@
 use std::borrow::Cow;
 
 /// The raw text of each field, quotes included, so joining them with `,` gives valid CSV back.
-pub fn raw_fields(line: &str) -> Vec<&str> {
-  let mut fields = Vec::new();
-  let mut start = 0;
-  let mut quoted = false;
-  for (i, b) in line.bytes().enumerate() {
-    match b {
-      b'"' => quoted = !quoted,
-      b',' if !quoted => {
-        fields.push(&line[start..i]);
-        start = i + 1;
+/// An iterator over slices of `line`: nothing is allocated.
+pub fn raw_fields(line: &str) -> RawFields<'_> {
+  RawFields { line, start: Some(0) }
+}
+
+pub struct RawFields<'a> {
+  line: &'a str,
+  /// where the next field starts; None once the last field is returned
+  start: Option<usize>,
+}
+
+impl<'a> Iterator for RawFields<'a> {
+  type Item = &'a str;
+
+  fn next(&mut self) -> Option<&'a str> {
+    let start = self.start?;
+    let mut quoted = false;
+    for (i, b) in self.line.bytes().enumerate().skip(start) {
+      match b {
+        b'"' => quoted = !quoted,
+        b',' if !quoted => {
+          self.start = Some(i + 1);
+          return Some(&self.line[start..i]);
+        }
+        _ => {}
       }
-      _ => {}
     }
+    self.start = None;
+    Some(&self.line[start..])
   }
-  fields.push(&line[start..]);
-  fields
 }
 
 /// A raw field's value: surrounding quotes stripped and `""` unescaped. Whitespace is kept, so
@@ -35,7 +49,7 @@ pub fn unquote(raw: &str) -> Cow<'_, str> {
 
 /// Field `n`'s value; a missing field is the empty string.
 pub fn field(line: &str, n: usize) -> Cow<'_, str> {
-  raw_fields(line).get(n).map_or(Cow::Borrowed(""), |raw| unquote(raw))
+  raw_fields(line).nth(n).map_or(Cow::Borrowed(""), unquote)
 }
 
 /// `value` as one CSV field: quoted (with `"` doubled) only if it holds a comma, quote, or newline.
@@ -77,8 +91,9 @@ mod tests {
 
   #[test]
   fn raw_fields_rejoin_to_the_original() {
-    assert_eq!(raw_fields(ROW)[..3].join(","), r#""677,227","612,075",D3-1"#);
-    assert_eq!(raw_fields(ROW).join(","), ROW);
+    let fields: Vec<_> = raw_fields(ROW).collect();
+    assert_eq!(fields[..3].join(","), r#""677,227","612,075",D3-1"#);
+    assert_eq!(fields.join(","), ROW);
   }
 
   #[test]

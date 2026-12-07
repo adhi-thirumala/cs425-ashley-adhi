@@ -14,12 +14,17 @@ use std::{
 };
 
 use clap::Parser;
+use mimalloc::MiMalloc;
 use drainstorm_shared::cell_service_server::CellServiceServer;
 
 use crate::{
   cell_server::DCellServer,
   types::{BatchConfig, CellInfo},
 };
+
+/// glibc malloc's arena locking showed up as ~30% of the source cell's CPU under load
+#[global_allocator]
+static GLOBAL: MiMalloc = MiMalloc;
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -44,7 +49,7 @@ struct Args {
   eye_port: u16,
 
   /// Max processed tuples per DKVS write (durable log, final output, acks); 1 = no batching.
-  #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u64).range(1..))]
+  #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..))]
   batch_size: u64,
 
   /// Max milliseconds a processed tuple waits for its batch to be written to DKVS.

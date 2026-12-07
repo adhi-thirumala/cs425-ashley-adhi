@@ -33,7 +33,7 @@ if [[ -n "$rust_log" ]]; then
 fi
 
 printf -v member_cmd \
-    'exec %s./dkvs --port %q --machine-num %q --machines dkvs-machines.toml --introducer dgroup-config.toml' \
+    'exec %s./dkvs --port %q --machine-num %q --replication 3 -r 2 -w 2 --machines dkvs-machines.toml --introducer dgroup-config.toml' \
     "$rust_env" "$dgroup_port" "$machine"
 printf -v tail_cmd 'exec tail -F %q' "machine.$machine.log"
 printf -v dgrep_cmd \

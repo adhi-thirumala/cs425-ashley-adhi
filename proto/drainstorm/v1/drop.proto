@@ -9,22 +9,23 @@ service DropService {
   rpc Run(stream FromDrop) returns (stream ToDrop);
 }
 
+// Tuples travel in batches: one message per batch keeps the per-message cost (framing, wakeups,
+// syscalls) off the per-tuple path.
 message ToDrop {
   oneof msg {
-    Tuple tuple = 1;
+    TupleBatch tuples = 1;
     google.protobuf.Empty drain = 2;
   }
 }
 
-message Output {
-  TupleId input = 1;
-  repeated Tuple tuples = 2;
+message TupleBatch {
+  repeated Tuple tuples = 1;
 }
 
+// The results of one ToDrop batch, in input order, as parallel arrays (no message per input):
+// input i (`inputs[i]`, a wire tuple id) produced the next `counts[i]` tuples of `outputs`.
 message FromDrop {
-  oneof msg {
-    Output output = 1;
-    // Input is durably logged; cell may ack it upstream.
-    TupleId ack = 2;
-  }
+  repeated bytes inputs = 1;
+  repeated uint32 counts = 2;
+  repeated Tuple outputs = 3;
 }

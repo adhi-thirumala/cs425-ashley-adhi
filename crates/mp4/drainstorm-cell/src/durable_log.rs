@@ -26,7 +26,7 @@ use std::collections::HashSet;
 use bytes::Bytes;
 use dgroup_member::types::Member;
 use dkvs_client::{Client, MAX_VALUE_SIZE};
-use drainstorm_shared::{Tuple, TupleId};
+use drainstorm_shared::{Tuple, tid::Tid};
 use tokio::task::JoinSet;
 use tonic::Status;
 use uuid::Uuid;
@@ -51,21 +51,8 @@ fn batch_key(prefix: &str, n: u64) -> String {
   format!("{prefix}#{n}")
 }
 
-fn encode_path(path: &[u64], out: &mut Vec<u8>) {
-  for (i, segment) in path.iter().enumerate() {
-    if i > 0 {
-      out.push(b'.');
-    }
-    out.extend_from_slice(segment.to_string().as_bytes());
-  }
-}
-
-fn decode_path(text: &[u8]) -> Option<Vec<u64>> {
-  std::str::from_utf8(text)
-    .ok()?
-    .split('.')
-    .map(|s| s.parse().ok())
-    .collect()
+fn decode_tid(text: &[u8]) -> Option<Tid> {
+  Tid::from_dotted(text)
 }
 
 fn escape(bytes: &[u8], out: &mut Vec<u8>) {
@@ -97,15 +84,17 @@ fn unescape(text: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// appends the log lines for one processed input and the outputs it sent on
-pub fn encode_processed(input: &[u64], outputs: &[Tuple], out: &mut Vec<u8>) {
+pub fn encode_processed(input: &Tid, outputs: &[Tuple], out: &mut Vec<u8>) {
   out.extend_from_slice(b"P\t");
-  encode_path(input, out);
+  input.write_dotted(out);
   out.push(b'\n');
   for t in outputs {
     out.extend_from_slice(b"O\t");
-    encode_path(t.id.as_ref().map_or(&[][..], |id| &id.path), out);
+    if let Some(id) = Tid::from_wire(&t.id) {
+      id.write_dotted(out);
+    }
     out.push(b'\t');
-    escape(t.key.as_bytes(), out);
+    escape(&t.key, out);
     out.push(b'\t');
     escape(&t.value, out);
     out.push(b'\n');
@@ -113,9 +102,9 @@ pub fn encode_processed(input: &[u64], outputs: &[Tuple], out: &mut Vec<u8>) {
 }
 
 /// appends the log line for an output the next stage acked
-pub fn encode_acked(output: &[u64], out: &mut Vec<u8>) {
+pub fn encode_acked(output: &Tid, out: &mut Vec<u8>) {
   out.extend_from_slice(b"A\t");
-  encode_path(output, out);
+  output.write_dotted(out);
   out.push(b'\n');
 }
 
@@ -123,7 +112,7 @@ pub fn encode_acked(output: &[u64], out: &mut Vec<u8>) {
 #[derive(Default, Debug)]
 pub struct Replayed {
   /// inputs it has processed (and acked upstream)
-  pub done: HashSet<Vec<u64>>,
+  pub done: HashSet<Tid>,
   /// outputs it sent on that the next stage hasn't acked, to resend
   pub unacked: Vec<Tuple>,
   /// `{id}#LOG` batches already written; this run's first batch goes after them
@@ -135,8 +124,8 @@ impl Replayed {
     let bad = |line: &[u8]| Status::data_loss(format!("bad log line {:?}", String::from_utf8_lossy(line)));
     let mut acked = HashSet::new();
     for line in acks.iter().flat_map(|b| b.split(|&c| c == b'\n')).filter(|l| !l.is_empty()) {
-      let path = line.strip_prefix(b"A\t").and_then(decode_path).ok_or_else(|| bad(line))?;
-      acked.insert(path);
+      let tid = line.strip_prefix(b"A\t").and_then(decode_tid).ok_or_else(|| bad(line))?;
+      acked.insert(tid);
     }
     let mut replayed = Self {
       log_batches: log.len() as u64,
@@ -146,22 +135,20 @@ impl Replayed {
       let mut parts = line.split(|&c| c == b'\t');
       match (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) {
         (Some(b"P"), Some(input), None, None, None) => {
-          replayed.done.insert(decode_path(input).ok_or_else(|| bad(line))?);
+          replayed.done.insert(decode_tid(input).ok_or_else(|| bad(line))?);
         }
         (Some(b"O"), Some(output), Some(key), Some(value), None) => {
-          let path = decode_path(output).ok_or_else(|| bad(line))?;
-          if acked.contains(&path) {
+          let tid = decode_tid(output).ok_or_else(|| bad(line))?;
+          if acked.contains(&tid) {
             continue;
           }
-          let key = unescape(key).and_then(|k| String::from_utf8(k).ok());
-          let value = unescape(value);
-          let (Some(key), Some(value)) = (key, value) else {
+          let (Some(key), Some(value)) = (unescape(key), unescape(value)) else {
             return Err(bad(line));
           };
           replayed.unacked.push(Tuple {
-            id: Some(TupleId { path }),
-            key,
-            value,
+            id: tid.to_wire(),
+            key: key.into(),
+            value: value.into(),
           });
         }
         _ => return Err(bad(line)),
@@ -268,11 +255,13 @@ impl BatchWriter {
     Ok(())
   }
 
+  /// every batch key is new and has this writer as its only writer, so it is written in one
+  /// quorum round trip (put_new), without Strong's read of the current version
   async fn put(&mut self, n: u64, value: Bytes) -> Result<(), Status> {
     let key = batch_key(&self.prefix, n);
     self
       .dkvs
-      .put(key.clone(), value, &self.alive)
+      .put_new(key.clone(), value, &self.alive)
       .await
       .map_err(|e| Status::unavailable(format!("could not put {key}: {e}")))?;
     self.next = Some(n + 1);
@@ -284,11 +273,15 @@ impl BatchWriter {
 mod tests {
   use super::*;
 
+  fn tid(parts: &[u64]) -> Tid {
+    Tid::from_parts(parts).unwrap()
+  }
+
   fn tuple(path: &[u64], key: &str, value: &[u8]) -> Tuple {
     Tuple {
-      id: Some(TupleId { path: path.to_vec() }),
-      key: key.to_owned(),
-      value: value.to_vec(),
+      id: tid(path).to_wire(),
+      key: Bytes::copy_from_slice(key.as_bytes()),
+      value: Bytes::copy_from_slice(value),
     }
   }
 
@@ -299,17 +292,17 @@ mod tests {
       tuple(&[3, 1], "k2", b""),
     ];
     let mut log = Vec::new();
-    encode_processed(&[3], &outputs, &mut log);
-    encode_processed(&[4], &[], &mut log);
+    encode_processed(&tid(&[3]), &outputs, &mut log);
+    encode_processed(&tid(&[4]), &[], &mut log);
     let mut acks = Vec::new();
-    encode_acked(&[3, 1], &mut acks);
+    encode_acked(&tid(&[3, 1]), &mut acks);
 
     // split across batches at a line boundary, as BatchWriter does
     let cut = log.iter().position(|&b| b == b'\n').unwrap() + 1;
     let log = [Bytes::copy_from_slice(&log[..cut]), Bytes::copy_from_slice(&log[cut..])];
     let replayed = Replayed::parse(&log, &[acks.into()]).unwrap();
 
-    assert_eq!(replayed.done, HashSet::from([vec![3], vec![4]]));
+    assert_eq!(replayed.done, HashSet::from([tid(&[3]), tid(&[4])]));
     assert_eq!(replayed.unacked, [outputs[0].clone()]);
     assert_eq!(replayed.log_batches, 2);
   }

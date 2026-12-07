@@ -66,6 +66,7 @@ impl Topo {
 
 #[cfg(test)]
 mod tests {
+  use bytes::Bytes;
   use drainstorm_shared::{DropId, StageTopology};
 
   use super::*;
@@ -84,7 +85,11 @@ mod tests {
   }
 
   fn vm_of(topo: &Topo, line: usize, value: &str) -> u64 {
-    let tuple = Tuple { id: None, key: format!("dataset1.csv:{line}"), value: value.into() };
+    let tuple = Tuple {
+      id: Bytes::new(),
+      key: Bytes::from(format!("{line}")),
+      value: Bytes::copy_from_slice(value.as_bytes()),
+    };
     match topo.route(0, &tuple) {
       Route::Next(loc) => loc.vm,
       _ => panic!("expected a drop"),

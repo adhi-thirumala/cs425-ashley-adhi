@@ -1,14 +1,18 @@
 use std::{path::PathBuf, str::Utf8Error};
 
-/// A user-visible tuple; ids are assigned by the framework.
+use bytes::Bytes;
+
+/// A user-visible tuple; ids are assigned by the framework. Key and value are reference-counted
+/// slices of the received batch, so passing an input through (a filter) copies nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
-  pub key: String,
-  pub value: Vec<u8>,
+  pub key: Bytes,
+  pub value: Bytes,
 }
 
 impl Record {
-  pub fn new(key: impl Into<String>, value: impl Into<Vec<u8>>) -> Self {
+  /// `String`, `Vec<u8>` and `Bytes` all convert without copying
+  pub fn new(key: impl Into<Bytes>, value: impl Into<Bytes>) -> Self {
     Self { key: key.into(), value: value.into() }
   }
 

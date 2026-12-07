@@ -1,4 +1,9 @@
 #import "@preview/lilaq:0.6.0" as lq
+#import "bench/plots.typ": *
+
+// measurement data: bench/results.jsonl, written by bench/run_bench.py (see bench/benchmarks.typ
+// for the full setup, every raw run, and the correctness check)
+#let runs = parse-runs(read("bench/results.jsonl")) + as-v1(parse-runs(read("bench/results_v1_unoptimized.jsonl")))
 
 #set text(size: 12pt)
 #set page(
@@ -21,8 +26,28 @@
 
 = MP3/DKVS Use
 
-// TODO: write about durable logging (the argument above replay_log in drainstorm-cell/src/cell_server.rs)
+// TODO: write about durable logging (the per-drop DKVS log design at the top of
+// drainstorm-cell/src/durable_log.rs: P/O/A lines, one key per batch, replay on restart)
 
 = LLM use
 
 = Measurements
+
+// ===== YOU WRITE: the two datasets (source + link, size, what a row is) and the four
+// applications (C1, C2, S1, S2), plus the setup (10 VMs, 3 tasks per stage, Spark config, how
+// throughput is measured). The facts are in bench/benchmarks.typ "Setup". =====
+
+#figure(
+  stack(spacing: 6pt,
+    grid(columns: 2, gutter: 10pt,
+      tput-chart(runs, "input_tput", [Input lines / s], log: true, legend: false, width: 6.3cm, height: 4.6cm),
+      tput-chart(runs, "output_tput", [Output tuples / s], log: true, legend: false, width: 6.3cm, height: 4.6cm),
+    ),
+    text(9pt, legend-row(runs)),
+  ),
+  caption: [Input and output throughput per application (log scale): mean of 3 runs, error bars ±1 sample std dev. C1/C2: Chicago crimes 2019–2024 (1.45 M lines); S1/S2: Seattle crimes 2008–present (1.58 M lines).],
+)
+
+// ===== YOU WRITE: discussion: trends, whether they match what you expected, and why
+// (e.g. where RainStorm spends its time: one source process, a gRPC hop per tuple, DKVS writes per
+// batch for exactly-once; Spark: micro-batches, fused filter+project stage, JVM codegen). =====

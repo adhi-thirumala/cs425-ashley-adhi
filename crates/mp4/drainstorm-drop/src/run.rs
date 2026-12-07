@@ -7,8 +7,11 @@
 use std::path::PathBuf;
 
 use super::{Operator, Record};
+use bytes::BytesMut;
 use drainstorm_shared::{
-  FromDrop, Output, Tuple, TupleId, drop_service_client::DropServiceClient, from_drop, to_drop,
+  FromDrop, Tuple, TupleBatch, drop_service_client::DropServiceClient,
+  tid::{MAX_PARTS, Tid},
+  to_drop,
 };
 use hyper_util::rt::TokioIo;
 use tokio::{net::UnixStream, sync::mpsc};
@@ -48,33 +51,8 @@ async fn serve<O: Operator>(mut op: O, socket: PathBuf) -> anyhow::Result<()> {
 
   while let Some(msg) = inputs.next().await {
     match msg?.msg {
-      Some(to_drop::Msg::Tuple(tuple)) => {
-        let input = tuple.id.unwrap_or_default();
-        let records: Vec<Record> =
-          op.process(Record { key: tuple.key, value: tuple.value }).into_iter().collect();
-        anyhow::ensure!(
-          !O::KEEP_INPUT_ID || records.len() <= 1,
-          "KEEP_INPUT_ID operator emitted {} records for one input",
-          records.len()
-        );
-        let tuples = records
-          .into_iter()
-          .enumerate()
-          .map(|(i, Record { key, value })| {
-            let path = if O::KEEP_INPUT_ID {
-              input.path.clone()
-            } else {
-              let mut path = Vec::with_capacity(input.path.len() + 1);
-              path.extend_from_slice(&input.path);
-              path.push(i as u64);
-              path
-            };
-            Tuple { id: Some(TupleId { path }), key, value }
-          })
-          .collect();
-        let out = FromDrop {
-          msg: Some(from_drop::Msg::Output(Output { input: Some(input), tuples })),
-        };
+      Some(to_drop::Msg::Tuples(TupleBatch { tuples })) => {
+        let out = process_batch(&mut op, tuples)?;
         if out_tx.send(out).await.is_err() {
           break; // cell hung up
         }
@@ -90,4 +68,35 @@ async fn serve<O: Operator>(mut op: O, socket: PathBuf) -> anyhow::Result<()> {
     }
   }
   Ok(())
+}
+
+/// Runs a batch through the operator. Outputs get their input's id plus their output index (or
+/// just the input's id, for `KEEP_INPUT_ID` operators); the new ids of a batch share one buffer.
+fn process_batch<O: Operator>(op: &mut O, tuples: Vec<Tuple>) -> anyhow::Result<FromDrop> {
+  let mut out = FromDrop {
+    inputs: Vec::with_capacity(tuples.len()),
+    counts: Vec::with_capacity(tuples.len()),
+    outputs: Vec::with_capacity(tuples.len()),
+  };
+  // room for every output id of a typical batch (one output per input); grows if needed
+  let mut ids = BytesMut::with_capacity(out.inputs.capacity() * MAX_PARTS * 8);
+  for Tuple { id, key, value } in tuples {
+    let input = Tid::from_wire(&id).ok_or_else(|| anyhow::anyhow!("bad tuple id {id:?}"))?;
+    let before = out.outputs.len();
+    for (i, Record { key, value }) in op.process(Record { key, value }).into_iter().enumerate() {
+      let id = if O::KEEP_INPUT_ID {
+        anyhow::ensure!(i == 0, "KEEP_INPUT_ID operator emitted several records for one input");
+        id.clone()
+      } else {
+        let child = input
+          .child(i as u64)
+          .ok_or_else(|| anyhow::anyhow!("tuple id {input:?} is already at the most stages"))?;
+        child.split_wire(&mut ids)
+      };
+      out.outputs.push(Tuple { id, key, value });
+    }
+    out.counts.push((out.outputs.len() - before) as u32);
+    out.inputs.push(id);
+  }
+  Ok(out)
 }

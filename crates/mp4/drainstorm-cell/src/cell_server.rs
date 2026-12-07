@@ -6,10 +6,11 @@ use std::{
 use drainstorm_drop::socket_path;
 
 use arc_swap::ArcSwap;
+use bytes::Bytes;
 use drainstorm_shared::eye_service_client::EyeServiceClient;
 use drainstorm_shared::{
   Ack, AckStatus, DropId, DropRate, DropSpec, DropStarted, ProcessRequest, Rejection, ReportRatesRequest,
-  Stage, TaskDiedRequest, ToDrop, Topology,
+  Stage, TaskDiedRequest, ToDrop, Topology, TupleBatch, TupleId, tid::Tid,
   cell_service_client::CellServiceClient,
   cell_service_server::CellService,
   drop_service_server::DropServiceServer,
@@ -34,7 +35,7 @@ use drainstorm_shared::audit::Audit;
 use uuid::Uuid;
 
 use crate::{
-  drop_server::DDropServer,
+  drop_server::{DDropServer, DropConfig},
   drops::{DropInfo, Drops, next_instance},
   durable_log::replay_log,
   forwarder::{ack_logger, forwarder},
@@ -350,14 +351,12 @@ struct NewDrop {
 }
 
 async fn create_drop(
-  id: Uuid,
-  next_stage: usize,
+  config: DropConfig,
   stage: Stage,
   mode: Mode,
   shared: DropShared,
-  final_output: Option<(String, u64)>,
-  log_batches: u64,
 ) -> Result<NewDrop, Status> {
+  let id = config.id;
   let audit = Arc::new(
     Audit::create(&format!("task_{id}")).map_err(|e| Status::internal(format!("can't create audit trail: {e}")))?,
   );
@@ -373,13 +372,10 @@ async fn create_drop(
   let drop_server = tokio::spawn(
     Server::builder()
       .add_service(DropServiceServer::new(DDropServer::new(
-        id,
-        next_stage,
+        config,
         receiver,
         shared,
         audit.clone(),
-        final_output,
-        log_batches,
         flushed_tx,
       )))
       .serve_with_incoming(UnixListenerStream::new(UnixListener::bind(&socket_path)?)),
@@ -469,15 +465,16 @@ impl CellService for DCellServer {
       started,
       audit,
     } = create_drop(
-      id,
-      next_stage,
+      DropConfig {
+        id,
+        next_stage,
+        final_output: info.final_output.map(|f| (f.dkvs_dest_file, f.output_task)),
+        log_batches: replayed.log_batches,
+        log_outputs: source.is_none(),
+      },
       stage,
       mode.clone(),
       self.shared.clone(),
-      info
-        .final_output
-        .map(|f| (f.dkvs_dest_file, f.output_task)),
-      replayed.log_batches,
     )
       .await
       .map_err(|e| Status::internal(format!("Failed to start drop: {e}")))?;
@@ -658,35 +655,21 @@ async fn handle_from_cell(
   done: Done,
   rejections: Rejections,
 ) {
+  let ack = |ids: Vec<Bytes>, status: AckStatus| Ok(Ack { ids, status: status as i32 });
   // "A clean end [to the stream] gives you None"
   while let Some(req) = incoming.next().await {
-    let Ok(req) = req else {
+    let Ok(ProcessRequest { dest, tuples }) = req else {
       log("upstream stream failed");
       break;
     };
-    let Some(tuple) = req.tuple else {
-      log("request missing tuple");
-      continue;
-    };
-    let Some(tuple_id) = tuple.id.clone() else {
-      log("tuple missing id");
-      continue;
-    };
-    let Some(dest) = req.dest else {
-      log("tuple missing dest");
-      continue;
-    };
-    let Ok(id) = get_uuid(dest) else {
-      log("bad dest id");
+    let Some(id) = dest.and_then(|dest| get_uuid(dest).ok()) else {
+      log("batch with a missing or bad dest");
       continue;
     };
     let Some(audit) = drops.read().await.audit(&id) else {
       log("no local drop for dest");
-      let ack = Ack {
-        id: Some(tuple_id),
-        status: AckStatus::WrongCell as i32,
-      };
-      if outgoing.send(Ok(ack)).await.is_err() {
+      let ids = tuples.into_iter().map(|t| t.id).collect();
+      if outgoing.send(ack(ids, AckStatus::WrongCell)).await.is_err() {
         log("upstream ack stream closed");
         break;
       }
@@ -695,61 +678,65 @@ async fn handle_from_cell(
 
     let exactly_once = matches!(**mode.load(), Mode::ExactlyOnce(()));
 
-    let duplicate = {
+    // split the batch: tuples the drop is done with (reject + ack), tuples it is working on
+    // (reject; acked when that finishes, now to this stream), and new ones (feed)
+    let mut fresh = Vec::with_capacity(tuples.len());
+    let mut fresh_tids = Vec::with_capacity(tuples.len());
+    let mut processed = Vec::new();
+    let mut rejected = Vec::new();
+    {
       let mut in_progress = in_progress.lock().unwrap();
       let this_drop = in_progress.entry(id).or_default();
-      if exactly_once && let Some(ack_tx) = this_drop.get_mut(&tuple_id.path) {
-        // the drop is working on this tuple
-        *ack_tx = outgoing.clone();
-        Some(false)
-      } else if exactly_once
-        && done
-          .lock()
-          .unwrap()
-          .get(&id)
-          .is_some_and(|set| set.contains(&tuple_id.path))
-      {
-        // the drop is done with this tuple
-        Some(true)
-      } else {
-        // the drop will work on this tuple
-        this_drop.insert(tuple_id.path.clone(), outgoing.clone());
-        None
+      let done = done.lock().unwrap();
+      let done = done.get(&id);
+      for tuple in tuples {
+        let Some(tid) = Tid::from_wire(&tuple.id) else {
+          log("tuple with a bad id");
+          continue;
+        };
+        if exactly_once && let Some(ack_tx) = this_drop.get_mut(&tid) {
+          *ack_tx = outgoing.clone();
+          rejected.push((tid, tuple.key, "already in progress"));
+        } else if exactly_once && done.is_some_and(|set| set.contains(&tid)) {
+          processed.push(tuple.id);
+          rejected.push((tid, tuple.key, "already processed"));
+        } else {
+          this_drop.insert(tid, outgoing.clone());
+          fresh_tids.push(tid);
+          fresh.push(tuple);
+        }
       }
-    };
+    }
     // spec: every rejected duplicate goes in the task's audit trail, and (with the vm and task
     // that rejected it) in the leader's, which report_rates sends it on to
-    if let Some(processed) = duplicate {
-      let reason = if processed { "already processed" } else { "already in progress" };
-      audit.log(format_args!(
-        "rejected duplicate {:?} key={:?}: {reason}",
-        tuple_id.path, tuple.key
-      ));
-      rejections.lock().unwrap().push(Rejection {
-        id: Some(DropId {
-          uuid: id.as_bytes().to_vec(),
-        }),
-        tuple: Some(tuple_id.clone()),
-        key: tuple.key.clone(),
-        reason: reason.to_owned(),
-      });
-    }
-    match duplicate {
-      Some(true) => {
-        let ack = Ack {
-          id: Some(tuple_id),
-          status: AckStatus::Ok as i32,
-        };
-        if outgoing.send(Ok(ack)).await.is_err() {
-          log("upstream ack stream closed");
-          break;
+    if !rejected.is_empty() {
+      audit.log_all(rejected.iter().map(|(tid, key, reason)| {
+        format!("rejected duplicate {tid:?} key={:?}: {reason}", String::from_utf8_lossy(key))
+      }));
+      rejections.lock().unwrap().extend(rejected.into_iter().map(|(tid, key, reason)| {
+        Rejection {
+          id: Some(DropId {
+            uuid: id.as_bytes().to_vec(),
+          }),
+          tuple: Some(TupleId { path: tid.parts().to_vec() }),
+          key: String::from_utf8_lossy(&key).into_owned(),
+          reason: reason.to_owned(),
         }
-        continue;
-      }
-      Some(false) => continue,
-      None => {}
+      }));
+    }
+    if !processed.is_empty() && outgoing.send(ack(processed, AckStatus::Ok)).await.is_err() {
+      log("upstream ack stream closed");
+      break;
+    }
+    if fresh.is_empty() {
+      continue;
     }
 
+    // acked on receipt without exactly-once (reference counts, not copies)
+    let receipt_acks: Vec<Bytes> =
+      if exactly_once { Vec::new() } else { fresh.iter().map(|t| t.id.clone()).collect() };
+    let tuples = fresh;
+    let n = tuples.len() as u64;
     // fed while holding the drops read lock: drain takes the write lock to remove the drop
     // before queueing Drain, so no tuple can land behind Drain (where the drop would ignore it)
     let fed = {
@@ -760,37 +747,33 @@ async fn handle_from_cell(
         Some((to_drop, received)) => {
           let sent = to_drop
             .send(Ok(ToDrop {
-              msg: Some(to_drop::Msg::Tuple(tuple)),
+              msg: Some(to_drop::Msg::Tuples(TupleBatch { tuples })),
             }))
             .await
             .is_ok();
           if sent {
-            received.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            received.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
           }
           sent
         }
       }
     };
     if !fed {
-      // not acked, so upstream resends it (routed by the then-current topology)
-      log("drop gone before the tuple could be fed");
+      // not acked, so upstream resends them (routed by the then-current topology)
+      log("drop gone before the tuples could be fed");
       if let Some(this_drop) = in_progress.lock().unwrap().get_mut(&id) {
-        this_drop.remove(&tuple_id.path);
+        for tid in &fresh_tids {
+          this_drop.remove(tid);
+        }
       }
       continue;
     }
 
-    // this accomplishes at-least-once: acked once it's in the drop's queue (so a drain, which
-    // lets the drop finish its queue, can't lose it), not before
-    if !exactly_once {
-      let ack = Ack {
-        id: Some(tuple_id),
-        status: AckStatus::Ok as i32,
-      };
-      if outgoing.send(Ok(ack)).await.is_err() {
-        log("upstream ack stream closed");
-        break;
-      }
+    // this accomplishes at-least-once: acked once in the drop's queue (so a drain, which lets
+    // the drop finish its queue, can't lose them), not before
+    if !exactly_once && outgoing.send(ack(receipt_acks, AckStatus::Ok)).await.is_err() {
+      log("upstream ack stream closed");
+      break;
     }
   }
 }

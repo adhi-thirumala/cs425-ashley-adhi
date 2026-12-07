@@ -202,6 +202,25 @@ impl Client {
     self.request_write(k, entry, alive).await
   }
 
+  /// Puts a key that no one else writes and that is written once (e.g. an append-only log's
+  /// next batch): skips Strong's read of the current version, a full quorum round trip, and
+  /// writes version 1. A later Strong read still returns it.
+  pub async fn put_new(&self, k: String, v: Bytes, alive: &[Member]) -> Result<Vec<Member>> {
+    if v.len() > MAX_VALUE_SIZE {
+      return Err(DKVSError::ValueTooLarge {
+        size: v.len(),
+        max: MAX_VALUE_SIZE,
+      });
+    }
+    let entry = Entry {
+      value: v,
+      timestamp: 1,
+      addr: self.addr.ip().to_string(),
+      port: self.addr.port().into(),
+    };
+    self.request_write(k, entry, alive).await
+  }
+
   pub fn replicas(
     &self,
     k: &str,

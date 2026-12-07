@@ -31,13 +31,14 @@ impl Operator for Fields {
 
   fn process(&mut self, input: Record) -> impl IntoIterator<Item = Record> {
     let line = String::from_utf8_lossy(&input.value);
-    let raw = csv::raw_fields(&line);
-    let value = self
-      .indices
-      .iter()
-      .map(|&i| raw.get(i).copied().unwrap_or(""))
-      .collect::<Vec<_>>()
-      .join(",");
+    let raw: Vec<&str> = csv::raw_fields(&line).collect();
+    let mut value = String::with_capacity(line.len());
+    for (n, &i) in self.indices.iter().enumerate() {
+      if n > 0 {
+        value.push(',');
+      }
+      value.push_str(raw.get(i).copied().unwrap_or(""));
+    }
     Some(Record::new(input.key, value))
   }
 }

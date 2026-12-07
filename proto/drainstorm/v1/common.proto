@@ -8,15 +8,20 @@ message DropId {
   bytes uuid = 1; // 16 bytes
 }
 
-// Deterministic: source line number, then this tuple's output index at each stage (the source
-// itself adds none), e.g. [42, 1, 0] is line 42 -> stage 0's 2nd output -> stage 1's 1st output.
+// A tuple id is deterministic: source line number, then this tuple's output index at each stage
+// (the source itself adds none), e.g. [42, 1, 0] is line 42 -> stage 0's 2nd output -> stage 1's
+// 1st output. On the wire (`Tuple.id`, `Ack.ids`, `FromDrop.inputs`) it is those numbers as
+// little-endian u64s, 1 to 4 of them (source + up to 3 stages): `bytes` decode as zero-copy
+// slices of the received message, so no allocation per tuple.
 message TupleId {
   repeated uint64 path = 1;
 }
 
+// key and value are bytes (UTF-8 text in practice) for the same reason: zero-copy decode, and a
+// copy kept for resending is three reference counts, not three allocations.
 message Tuple {
-  TupleId id = 1;
-  string key = 2;
+  bytes id = 1;
+  bytes key = 2;
   bytes value = 3;
 }
 
