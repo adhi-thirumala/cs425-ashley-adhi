@@ -23,7 +23,6 @@
 )
 
 = Design
-In theme with 
 Our design is composed of an Eye (resource manager), Cells at each VM (node managers), and Drops (tasks).
 
 The eye functions as the leader of our cluster. We can send commands via the repl from any node, and then it talks over gRPC to the leader to execute the relevant commands. The eye lays out the job, determines where to place nodes, and handles node death.
@@ -64,7 +63,7 @@ We measured wall time from the first input to the last output, and did division 
   ),
   caption: [Input and output throughput per application: mean of 3 runs, error bars ±1 sample std dev; labels above RainStorm bars give the speedup over Spark. C1/C2: Chicago crimes 2019–2024 (1.45 M lines); S1/S2: Seattle crimes 2008–present (1.58 M lines).],
 )
-
-// ===== YOU WRITE: discussion: trends, whether they match what you expected, and why
-// (e.g. where RainStorm spends its time: one source process, a gRPC hop per tuple, DKVS writes per
-// batch for exactly-once; Spark: micro-batches, fused filter+project stage, JVM codegen). =====
+We found that for some datasets, we beat spark, and for other we didn't. This largely has to do with dataset size and row size. Spark runs 10 micro-batches per job. Each batch pays a fixed cost (planning, checkpoint commits, scheduling, state saves), while
+    per-row work is cheap. RainStorm has almost no fixed cost, but every line goes through a single source cell. That cell is the bottleneck (~100% CPU;
+    everything else 10–35%). Exactly-once costs RainStorm ~25–35% in DKVS log writes. The count apps' output tuples differ by design (running counts vs per-batch updates), so compare them by wall time; their final
+    counts are identical.
