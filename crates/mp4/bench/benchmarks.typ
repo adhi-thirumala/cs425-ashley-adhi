@@ -9,14 +9,15 @@
 #let runs = parse-runs(read("results.jsonl"))
 #let failed = read("results.jsonl").split("\n").filter(l => l.trim() != "").map(l => json(bytes(l))).filter(r => not r.ok)
 #let small = parse-runs(read("results_small.jsonl"))
+#let large = parse-runs(read("results_large.jsonl"))
 
 = MP4 benchmark data: RainStorm vs Spark Structured Streaming
 
 == Setup
 - Cluster: 10 VMs (fa26-cs425-c001…c010; 2 vCPU, 5.5 GiB RAM each).
-- Datasets (same file for both systems; downloaded through each portal's SODA API, CSV):
-  - Chicago: City of Chicago "Crimes - 2001 to Present" (#link("https://data.cityofchicago.org/Public-Safety/Crimes-2001-to-Present/ijzp-q8t2")), incidents dated 2019–2024, 1,449,248 rows + header, 18 columns (the `location` column dropped: it holds line breaks, and RainStorm's source reads one tuple per line), 284 MB.
-  - Seattle: Seattle Police Department "SPD Crime Data: 2008-Present" (#link("https://data.seattle.gov/Public-Safety/SPD-Crime-Data-2008-Present/tazs-3rd5")), every offense dated 2008 or later, 1,576,426 rows + header, 20 columns, 391 MB.
+- Datasets: every row of both, the same file for both systems (downloaded through each portal's SODA API as CSV):
+  - Chicago: City of Chicago "Crimes - 2001 to Present" (#link("https://data.cityofchicago.org/Public-Safety/Crimes-2001-to-Present/ijzp-q8t2")), all incidents 2001 to Dec 2026, 8,693,257 rows + header, 18 columns (the `location` column dropped: it holds line breaks, and RainStorm's source reads one tuple per line; latitude/longitude keep the same information), 1.7 GB.
+  - Seattle: Seattle Police Department "SPD Crime Data: 2008-Present" (#link("https://data.seattle.gov/Public-Safety/SPD-Crime-Data-2008-Present/tazs-3rd5")), all 1,579,407 offenses + header, 20 columns, 392 MB.
 - Applications (2 stages each, 3 tasks per stage):
 #table(
   columns: 3, inset: 4pt, stroke: 0.4pt,
@@ -80,8 +81,13 @@ Final per-key counts of the aggregate apps (largest count written per key), comp
 #let plain = parse-runs(read("results_plain_large_partial.jsonl"))
 On the code before optimizing, RainStorm with exactly-once off finished C1 and C2 (rep 1): #plain.map(r => [#r.app #calc.round(r.wall_s, digits: 1) s (#calc.round(r.input_tput, digits: 0) lines/s)]).join(", "). S1 did not: after 23 minutes the count stage was still taking in only ~20 tuples/s per task, and the run was stopped. Cause, from the cells' logs: queues were unbounded, so the final count stage (which writes to DKVS) fell behind, tuples waited upstream longer than the 5 s resend timeout, and the resent copies were processed again (stage-0 cells logged "no pending ack for input", which only a reprocessed duplicate causes), adding load faster than it drained. Step 4 above (backpressure) fixed it: every no-exactly-once run now finishes.
 
-== Smaller datasets (first round, not used in the report)
-Same applications and setup on Chicago 2024 only (259,706 rows) and Seattle 2020–2024 (422,457 rows); results_small.jsonl. RainStorm finished these in 4–20 s, short of the spec's "several tens of seconds", so the datasets above replaced them.
+== Subsets (earlier rounds, not used in the report)
+Same applications and setup on subsets of the same data, on the current code:
+- Chicago 2019–2024 (1,449,248 rows) and Seattle offenses dated 2008 or later (1,576,426 rows); results_large.jsonl.
+#figure(tput-chart(large, "input_tput", [Input lines processed / s]), caption: [Chicago 2019–2024 / Seattle 2008+: input throughput, mean ± 1 sample std dev.])
+#summary-table(large)
+
+On the code before optimizing (first round, all three systems): Chicago 2024 only (259,706 rows) and Seattle 2020–2024 (422,457 rows); results_small.jsonl. RainStorm finished these in 4–20 s, short of the spec's "several tens of seconds", which is why the datasets grew.
 #figure(tput-chart(small, "input_tput", [Input lines processed / s]), caption: [Smaller datasets: input throughput, mean ± 1 sample std dev; bar labels: speedup over Spark.])
 #summary-table(small)
 Correctness: #for a in ("C1", "S1") [#a final counts #{ if counts-agree(small, a) == true [identical] else [*differ*] } across all #small.filter(r => r.app == a).len() runs. ]

@@ -36,12 +36,17 @@ ENV = ("export JAVA_HOME=/usr/lib/jvm/java-21-openjdk HADOOP_HOME=~/bigdata/hado
        "export HADOOP_CONF_DIR=$HADOOP_HOME/etc/hadoop PATH=$HADOOP_HOME/bin:$SPARK_HOME/bin:$PATH")
 RUN_TIMEOUT = 3600
 
-# SIZE=large (default): Chicago 2019-2024 and Seattle 2008-present, results.jsonl.
-# SIZE=small: Chicago 2024 and Seattle 2020-2024, results_small.jsonl (runs were too short to
-# meet the spec's "several tens of seconds" for RainStorm, so the report uses the large ones).
-SIZE = os.environ.get("SIZE", "large")
-RESULTS = HERE / ("results.jsonl" if SIZE == "large" else "results_small.jsonl")
+# SIZE=full (default): every row of both datasets, results.jsonl.
+# SIZE=large: Chicago 2019-2024 and Seattle 2008-present, results_large.jsonl.
+# SIZE=small: Chicago 2024 and Seattle 2020-2024, results_small.jsonl.
+SIZE = os.environ.get("SIZE", "full")
+RESULTS = HERE / {"full": "results.jsonl", "large": "results_large.jsonl", "small": "results_small.jsonl"}[SIZE]
+# lines: None = counted on VM1 (`wc -l`) the first time it's needed
 DATASETS = {
+    "full": {
+        "chicago": {"file": "chicago_full.csv", "hdfs": "/mp4/input/chicago_full", "ncols": 18, "lines": None},
+        "seattle": {"file": "seattle_full.csv", "hdfs": "/mp4/input/seattle_full", "ncols": 20, "lines": None},
+    },
     "large": {
         "chicago": {"file": "chicago_2019_2024.csv", "hdfs": "/mp4/input/chicago_2019_2024", "ncols": 18, "lines": 1449249},
         "seattle": {"file": "seattle_2008_2026.csv", "hdfs": "/mp4/input/seattle_2008_2026", "ncols": 20, "lines": 1576427},
@@ -102,6 +107,12 @@ def done_keys():
 def record(row):
     with RESULTS.open("a") as f:
         f.write(json.dumps(row) + "\n")
+
+
+def dataset_lines(ds):
+    if ds["lines"] is None:
+        ds["lines"] = int(ssh(1, f"wc -l < ~/{ds['file']}").stdout)
+    return ds["lines"]
 
 
 def final_counts_from_lines(lines):
@@ -171,7 +182,7 @@ def run_rainstorm(app, rep, exactly_once):
         "wall_s": wall,
         "end_detected_s": ended - started,
         "command_to_end_s": ended_wall,
-        "input_rows": ds["lines"],
+        "input_rows": dataset_lines(ds),
         "output_rows": output_rows,
         "final_counts": final,
     }
