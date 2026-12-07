@@ -23,6 +23,8 @@ hyper-util = { version = "0.1.21", features = ["tokio"] }
 local-ip-address = "0.6.13"
 mimalloc = "0.1"
 rustc-hash = "2"
+memchr = "2.8.3"
+itoa = "1.0.18"
 prost = "0.14.4"
 prost-types = "0.14.4"
 rand = "0.10.3"
@@ -41,3 +43,9 @@ tonic-prost-build = "0.14.6"
 rocksdb = { version = "0.25", default-features = false, features = ["bindgen-runtime"] }
 tracing-appender = "0.2.5"
 uuid = { version = "1.29.3", features = ["v7"]}
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
