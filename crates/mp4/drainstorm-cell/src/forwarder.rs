@@ -5,34 +5,50 @@ use std::{
 };
 
 use arc_swap::ArcSwap;
+use bytes::Bytes;
 use dgroup_member::types::Member;
 use dkvs_client::Client;
 use drainstorm_shared::{
-  Ack, AckStatus, DropId, ProcessRequest, Tuple, cell_service_client::CellServiceClient, tid::Tid,
+  Ack, AckStatus, DropId, ProcessRequest,
+  cell_service_client::CellServiceClient,
+  packed::{PackedBatchBuilder, PackedBatchRef},
+  tid::Tid,
 };
+use rustc_hash::FxHashMap;
 use tokio::{sync::mpsc, time::Instant};
 use tokio_stream::{StreamExt, wrappers::ReceiverStream};
 use tonic::transport::Channel;
-use rustc_hash::FxHashMap;
 use uuid::Uuid;
 
 use crate::{
-  durable_log::{BatchWriter, ack_prefix, encode_acked},
-  topology::{Route, Topo},
+  durable_log::{BatchWriter, ack_prefix, encode_acked_batch},
+  source,
+  topology::{RouteIndex, Topo},
   types::{BatchConfig, Cells, Forward, Outstanding},
 };
 
 const RESEND_AFTER: Duration = Duration::from_secs(5);
 const RESEND_CHECK: Duration = Duration::from_secs(1);
+const WRONG_CELL_MIN_RETRY: Duration = Duration::from_millis(50);
 
-struct Unacked {
-  /// the drop that output it
+/// While this many outputs await acks, the forwarder takes no new ones: the drops' batchers then
+/// block handing it more, which stops them acking their inputs (or granting source credits),
+/// exerting end-to-end backpressure.
+const MAX_UNACKED: usize = 65_536;
+
+struct UnackedBatch {
+  /// the drop that output this batch
   from: Uuid,
-  /// exactly-once: log its ack to `from`'s DKVS log
+  /// exactly-once: log its acks to `from`'s DKVS log
   track: bool,
   next_stage: usize,
-  tuple: Tuple,
+  /// valid `PackedBatch` payload
+  payload: Bytes,
+  count: u32,
   sent_at: Instant,
+  /// set when downstream returned `WrongCell` before `WRONG_CELL_MIN_RETRY` elapsed, so the 1s
+  /// `check` tick resends promptly without waiting `RESEND_AFTER`
+  wrong_cell: bool,
 }
 
 enum StreamEvent {
@@ -109,53 +125,276 @@ fn open_stream(
   tx
 }
 
-/// Sends `tuples` (all bound for stage `next_stage`) under the current topology: one
-/// ProcessRequest per destination drop. Tuples with no destination (the stage has no drops right
-/// now, or is past the last stage) are left for the next resend; `Last` ones are returned.
-async fn send_batch<'a>(
-  topo: &ArcSwap<Topo>,
-  downstreams: &mut Downstreams,
+fn settle(outstanding: &Outstanding, n: u64) {
+  if n > 0 {
+    outstanding.fetch_sub(n, Ordering::Relaxed);
+  }
+}
+
+struct SendState<'a> {
+  topo: &'a ArcSwap<Topo>,
+  downstreams: &'a mut Downstreams,
+  unacked: &'a mut FxHashMap<u64, UnackedBatch>,
+  total_unacked: &'a mut usize,
+  next_batch_id: &'a mut u64,
+  outstanding: &'a Outstanding,
+}
+
+async fn route_and_send_source(
+  from: Uuid,
   next_stage: usize,
-  tuples: impl Iterator<Item = &'a Tuple>,
-) -> usize {
-  // keyed by (vm, drop uuid): no allocation per tuple; `tuple.clone()` is three reference counts
-  let mut by_dest: HashMap<(u64, [u8; 16]), (Option<DropId>, Vec<Tuple>)> = HashMap::new();
-  let mut last = 0;
-  {
-    // the ArcSwap guard isn't held across the sends below
-    let topo = topo.load();
-    for tuple in tuples {
-      match topo.route(next_stage, tuple) {
-        Route::Next(dest) => {
-          let uuid = dest.id.as_ref().and_then(|id| <[u8; 16]>::try_from(&id.uuid[..]).ok());
-          let key = (dest.vm, uuid.unwrap_or_default());
-          by_dest
-            .entry(key)
-            .or_insert_with(|| (dest.id.clone(), Vec::new()))
-            .1
-            .push(tuple.clone());
-        }
-        Route::Last => last += 1,
-        Route::Unknown => {}
+  first_line: u64,
+  count: u32,
+  raw_lines: Bytes,
+  track: bool,
+  state: &mut SendState<'_>,
+) {
+  let sent_at = Instant::now();
+  let to_send: Vec<(u64, Option<DropId>, u64, Bytes)> = {
+    let topo = state.topo.load();
+    let Some(drops) = topo.stage_drops(next_stage) else {
+      log("final output reached the forwarder; dropped");
+      settle(state.outstanding, count as u64);
+      return;
+    };
+    if drops.is_empty() {
+      // Transient topology gap: pack into one batch and keep unacked for the resend timer.
+      let mut builder = PackedBatchBuilder::with_capacity(raw_lines.len() + count as usize * 32);
+      let mut ibuf = itoa::Buffer::new();
+      for (i, line) in source::iter_raw_lines(&raw_lines).enumerate() {
+        let n = first_line + i as u64;
+        let key = ibuf.format(n).as_bytes();
+        let tid = Tid::line_only(n);
+        builder.push_tid(&tid, key, line);
+      }
+      let actual = builder.len();
+      if actual < count {
+        settle(state.outstanding, (count - actual) as u64);
+      }
+      if actual > 0 {
+        let batch_id = *state.next_batch_id;
+        *state.next_batch_id += 1;
+        state.unacked.insert(
+          batch_id,
+          UnackedBatch {
+            from,
+            track,
+            next_stage,
+            payload: builder.finish(),
+            count: actual,
+            sent_at,
+            wrong_cell: false,
+          },
+        );
+        *state.total_unacked += actual as usize;
+      }
+      return;
+    }
+
+    let per_drop_cap = (raw_lines.len() / drops.len())
+      .saturating_add((count as usize / drops.len()) * 24)
+      .saturating_add(64);
+    let mut builders: Vec<PackedBatchBuilder> = (0..drops.len())
+      .map(|_| PackedBatchBuilder::with_capacity(per_drop_cap))
+      .collect();
+    let mut ibuf = itoa::Buffer::new();
+    let mut routed = 0u32;
+    for (i, line) in source::iter_raw_lines(&raw_lines).enumerate() {
+      let n = first_line + i as u64;
+      let key = ibuf.format(n).as_bytes();
+      let tid = Tid::line_only(n);
+      if let RouteIndex::Drop(idx) = topo.route_index(next_stage, key, line) {
+        builders[idx].push_tid(&tid, key, line);
+        routed += 1;
       }
     }
+    if routed < count {
+      settle(state.outstanding, (count - routed) as u64);
+    }
+
+    let mut out = Vec::with_capacity(drops.len());
+    for (idx, builder) in builders.into_iter().enumerate() {
+      if builder.is_empty() {
+        continue;
+      }
+      let b_count = builder.len();
+      let payload = builder.finish();
+      let batch_id = *state.next_batch_id;
+      *state.next_batch_id += 1;
+      state.unacked.insert(
+        batch_id,
+        UnackedBatch {
+          from,
+          track,
+          next_stage,
+          payload: payload.clone(),
+          count: b_count,
+          sent_at,
+          wrong_cell: false,
+        },
+      );
+      *state.total_unacked += b_count as usize;
+      out.push((drops[idx].vm, drops[idx].id.clone(), batch_id, payload));
+    }
+    out
+  };
+
+  for (vm, dest, batch_id, packed) in to_send {
+    state
+      .downstreams
+      .send(
+        vm,
+        ProcessRequest {
+          dest,
+          tuples: Vec::new(),
+          batch_id,
+          packed,
+        },
+      )
+      .await;
   }
-  for ((vm, _), (dest, tuples)) in by_dest {
-    // a failed send is retried by the resend timer, like a lost one
-    downstreams.send(vm, ProcessRequest { dest, tuples }).await;
-  }
-  last
 }
 
-fn settle(outstanding: &Outstanding, n: u64) {
-  outstanding.fetch_sub(n, Ordering::Relaxed);
-}
+async fn route_and_send_packed(
+  from: Uuid,
+  next_stage: usize,
+  batches: Vec<Bytes>,
+  expected_count: usize,
+  track: bool,
+  state: &mut SendState<'_>,
+) {
+  let sent_at = Instant::now();
+  let to_send: Vec<(u64, Option<DropId>, u64, Bytes)> = {
+    let topo = state.topo.load();
+    let Some(drops) = topo.stage_drops(next_stage) else {
+      log("final output reached the forwarder; dropped");
+      settle(state.outstanding, expected_count as u64);
+      return;
+    };
+    if drops.is_empty() {
+      let mut stored = 0usize;
+      for b in batches {
+        let Some(r) = PackedBatchRef::parse(&b) else {
+          continue;
+        };
+        let c = r.len();
+        if c == 0 {
+          continue;
+        }
+        let batch_id = *state.next_batch_id;
+        *state.next_batch_id += 1;
+        state.unacked.insert(
+          batch_id,
+          UnackedBatch {
+            from,
+            track,
+            next_stage,
+            payload: b,
+            count: c,
+            sent_at,
+            wrong_cell: false,
+          },
+        );
+        *state.total_unacked += c as usize;
+        stored += c as usize;
+      }
+      if stored < expected_count {
+        settle(state.outstanding, (expected_count - stored) as u64);
+      }
+      return;
+    }
 
-/// While this many outputs await acks, the forwarder takes no new ones: the drops' batchers then
-/// block handing it more, which stops them acking their inputs, which holds back upstream and
-/// finally the source. Keeps queues short, so tuples are acked well within RESEND_AFTER instead of
-/// waiting in queues long enough to be resent.
-const MAX_UNACKED: usize = 16384;
+    // Zero-copy fast path when there is a single downstream drop and a single batch
+    if drops.len() == 1 && batches.len() == 1 {
+      let payload = batches.into_iter().next().unwrap();
+      let b_count = PackedBatchRef::parse(&payload).map_or(0, |r| r.len());
+      if (b_count as usize) < expected_count {
+        settle(state.outstanding, (expected_count - b_count as usize) as u64);
+      }
+      if b_count == 0 {
+        return;
+      }
+      let batch_id = *state.next_batch_id;
+      *state.next_batch_id += 1;
+      state.unacked.insert(
+        batch_id,
+        UnackedBatch {
+          from,
+          track,
+          next_stage,
+          payload: payload.clone(),
+          count: b_count,
+          sent_at,
+          wrong_cell: false,
+        },
+      );
+      *state.total_unacked += b_count as usize;
+      vec![(drops[0].vm, drops[0].id.clone(), batch_id, payload)]
+    } else {
+      let total_bytes: usize = batches.iter().map(|b| b.len()).sum();
+      let per_drop_cap = (total_bytes / drops.len()).saturating_add(64);
+      let mut builders: Vec<PackedBatchBuilder> = (0..drops.len())
+        .map(|_| PackedBatchBuilder::with_capacity(per_drop_cap))
+        .collect();
+      let mut routed = 0usize;
+      for b in &batches {
+        let Some(r) = PackedBatchRef::parse(b) else {
+          continue;
+        };
+        for t in r.iter() {
+          if let RouteIndex::Drop(idx) = topo.route_index(next_stage, t.key, t.value) {
+            builders[idx].push(t.id_wire, t.key, t.value);
+            routed += 1;
+          }
+        }
+      }
+      if routed < expected_count {
+        settle(state.outstanding, (expected_count - routed) as u64);
+      }
+
+      let mut out = Vec::with_capacity(drops.len());
+      for (idx, builder) in builders.into_iter().enumerate() {
+        if builder.is_empty() {
+          continue;
+        }
+        let b_count = builder.len();
+        let payload = builder.finish();
+        let batch_id = *state.next_batch_id;
+        *state.next_batch_id += 1;
+        state.unacked.insert(
+          batch_id,
+          UnackedBatch {
+            from,
+            track,
+            next_stage,
+            payload: payload.clone(),
+            count: b_count,
+            sent_at,
+            wrong_cell: false,
+          },
+        );
+        *state.total_unacked += b_count as usize;
+        out.push((drops[idx].vm, drops[idx].id.clone(), batch_id, payload));
+      }
+      out
+    }
+  };
+
+  for (vm, dest, batch_id, packed) in to_send {
+    state
+      .downstreams
+      .send(
+        vm,
+        ProcessRequest {
+          dest,
+          tuples: Vec::new(),
+          batch_id,
+          packed,
+        },
+      )
+      .await;
+  }
+}
 
 /// sends every drop's outputs on to the next stage and resends them until acked. exactly-once
 /// acks are passed to `ack_logger`, which records them in the sending drop's DKVS log
@@ -174,66 +413,122 @@ pub async fn forwarder(
     first_live: 0,
     events: events_tx,
   };
-  let mut unacked: FxHashMap<Tid, Unacked> = FxHashMap::default();
+  let mut unacked: FxHashMap<u64, UnackedBatch> = FxHashMap::default();
+  let mut total_unacked: usize = 0;
+  let mut next_batch_id: u64 = 1;
   let mut check = tokio::time::interval(RESEND_CHECK);
 
   loop {
     tokio::select! {
-      output = outputs.recv(), if unacked.len() < MAX_UNACKED => {
-        let (from, next_stage, tuples, track) = match output {
+      output = outputs.recv(), if total_unacked < MAX_UNACKED => {
+        match output {
           None => break,
-          Some(Forward::Output { from, next_stage, tuples, track }) => (from, next_stage, tuples, track),
+          Some(Forward::SourceChunk { from, next_stage, first_line, count, raw_lines, track }) => {
+            let mut state = SendState {
+              topo: &topo,
+              downstreams: &mut downstreams,
+              unacked: &mut unacked,
+              total_unacked: &mut total_unacked,
+              next_batch_id: &mut next_batch_id,
+              outstanding: &outstanding,
+            };
+            route_and_send_source(from, next_stage, first_line, count, raw_lines, track, &mut state).await;
+          }
+          Some(Forward::PackedOutput { from, next_stage, batches, count, track }) => {
+            let mut state = SendState {
+              topo: &topo,
+              downstreams: &mut downstreams,
+              unacked: &mut unacked,
+              total_unacked: &mut total_unacked,
+              next_batch_id: &mut next_batch_id,
+              outstanding: &outstanding,
+            };
+            route_and_send_packed(from, next_stage, batches, count, track, &mut state).await;
+          }
           Some(Forward::Forget(from)) => {
-            let before = unacked.len();
-            unacked.retain(|_, u| u.from != from);
-            settle(&outstanding, (before - unacked.len()) as u64);
+            let mut removed_tuples = 0usize;
+            unacked.retain(|_, u| {
+              if u.from == from {
+                removed_tuples += u.count as usize;
+                false
+              } else {
+                true
+              }
+            });
+            total_unacked = total_unacked.saturating_sub(removed_tuples);
+            settle(&outstanding, removed_tuples as u64);
             let _ = acked.send(AckLog::Forget(from));
-            continue;
           }
           Some(Forward::Reset) => {
             unacked.clear();
+            total_unacked = 0;
             downstreams.reset();
             outstanding.store(0, Ordering::Relaxed);
             let _ = acked.send(AckLog::Reset);
-            continue;
-          }
-        };
-
-        let last = send_batch(&topo, &mut downstreams, next_stage, tuples.iter()).await;
-        if last > 0 {
-          // final-stage drops store their own output (Batcher), so this shouldn't happen
-          log("final output reached the forwarder; dropped");
-          settle(&outstanding, tuples.len() as u64);
-          continue;
-        }
-        let sent_at = Instant::now();
-        for tuple in tuples {
-          let Some(id) = Tid::from_wire(&tuple.id) else {
-            log("output tuple missing id");
-            settle(&outstanding, 1);
-            continue;
-          };
-          // the same output again (its input was reprocessed): counted once, kept once
-          if unacked.insert(id, Unacked { from, track, next_stage, tuple, sent_at }).is_some() {
-            settle(&outstanding, 1);
           }
         }
       }
 
       Some(event) = events.recv() => match event {
         StreamEvent::Ack { generation, .. } if !downstreams.live(generation) => {}
-        StreamEvent::Ack { ack: Ack { ids, status }, .. } if status == AckStatus::Ok as i32 => {
-          let mut to_log: HashMap<Uuid, Vec<Tid>> = HashMap::new();
-          for tid in ids.iter().filter_map(|id| Tid::from_wire(id)) {
-            if let Some(u) = unacked.remove(&tid) {
-              settle(&outstanding, 1);
-              if u.track {
-                to_log.entry(u.from).or_default().push(tid);
+        StreamEvent::Ack { ack: Ack { batch_ids, status, .. }, .. } if status == AckStatus::Ok as i32 => {
+          let mut to_log: FxHashMap<Uuid, Vec<Tid>> = FxHashMap::default();
+          for batch_id in batch_ids {
+            if let Some(u) = unacked.remove(&batch_id) {
+              total_unacked = total_unacked.saturating_sub(u.count as usize);
+              settle(&outstanding, u.count as u64);
+              if u.track
+                && let Some(r) = PackedBatchRef::parse(&u.payload)
+              {
+                let entry = to_log.entry(u.from).or_default();
+                entry.reserve(r.len() as usize);
+                for t in r.iter() {
+                  if let Some(tid) = t.tid() {
+                    entry.push(tid);
+                  }
+                }
               }
             }
           }
-          for (from, paths) in to_log {
-            let _ = acked.send(AckLog::Acked(from, paths));
+          for (from, tids) in to_log {
+            if !tids.is_empty() {
+              let _ = acked.send(AckLog::Acked(from, tids));
+            }
+          }
+        }
+        StreamEvent::Ack { ack: Ack { batch_ids, status, .. }, .. } if status == AckStatus::WrongCell as i32 => {
+          let now = Instant::now();
+          let mut resend_now = Vec::new();
+          for batch_id in batch_ids {
+            if let Some(u) = unacked.get_mut(&batch_id) {
+              if now.saturating_duration_since(u.sent_at) >= WRONG_CELL_MIN_RETRY {
+                resend_now.push(batch_id);
+              } else {
+                u.wrong_cell = true;
+              }
+            }
+          }
+          for batch_id in resend_now {
+            if let Some(u) = unacked.remove(&batch_id) {
+              total_unacked = total_unacked.saturating_sub(u.count as usize);
+              let mut state = SendState {
+                topo: &topo,
+                downstreams: &mut downstreams,
+                unacked: &mut unacked,
+                total_unacked: &mut total_unacked,
+                next_batch_id: &mut next_batch_id,
+                outstanding: &outstanding,
+              };
+              route_and_send_packed(
+                u.from,
+                u.next_stage,
+                vec![u.payload],
+                u.count as usize,
+                u.track,
+                &mut state,
+              )
+              .await;
+            }
           }
         }
         StreamEvent::Ack { .. } => {}
@@ -242,14 +537,32 @@ pub async fn forwarder(
 
       _ = check.tick() => {
         let now = Instant::now();
-        let mut due: HashMap<usize, Vec<&mut Unacked>> = HashMap::new();
-        for u in unacked.values_mut().filter(|u| now - u.sent_at >= RESEND_AFTER) {
-          u.sent_at = now;
-          due.entry(u.next_stage).or_default().push(u);
-        }
-        for (next_stage, us) in due {
-          // Last can't happen here (next_stage doesn't change, and Last outputs never get in)
-          send_batch(&topo, &mut downstreams, next_stage, us.into_iter().map(|u| &u.tuple)).await;
+        let due_ids: Vec<u64> = unacked
+          .iter()
+          .filter(|(_, u)| u.wrong_cell || now.saturating_duration_since(u.sent_at) >= RESEND_AFTER)
+          .map(|(&id, _)| id)
+          .collect();
+        for batch_id in due_ids {
+          if let Some(u) = unacked.remove(&batch_id) {
+            total_unacked = total_unacked.saturating_sub(u.count as usize);
+            let mut state = SendState {
+              topo: &topo,
+              downstreams: &mut downstreams,
+              unacked: &mut unacked,
+              total_unacked: &mut total_unacked,
+              next_batch_id: &mut next_batch_id,
+              outstanding: &outstanding,
+            };
+            route_and_send_packed(
+              u.from,
+              u.next_stage,
+              vec![u.payload],
+              u.count as usize,
+              u.track,
+              &mut state,
+            )
+            .await;
+          }
         }
       }
     }
@@ -274,15 +587,20 @@ pub async fn ack_logger(
   alive: Arc<[Member]>,
   batch: BatchConfig,
 ) {
-  let mut buffered: HashMap<Uuid, (Vec<u8>, usize)> = HashMap::new();
+  let mut buffered: HashMap<Uuid, Vec<Tid>> = HashMap::new();
   let mut writers: HashMap<Uuid, BatchWriter> = HashMap::new();
   let mut tick = tokio::time::interval(batch.max_delay);
 
-  let flush = async |id: Uuid, lines: Vec<u8>, writers: &mut HashMap<Uuid, BatchWriter>| {
+  let flush = async |id: Uuid, mut tids: Vec<Tid>, writers: &mut HashMap<Uuid, BatchWriter>| {
+    if tids.is_empty() {
+      return;
+    }
+    let mut buf = Vec::with_capacity(tids.len().min(4096) * 4 + 32);
+    encode_acked_batch(&mut tids, &mut buf);
     let writer = writers
       .entry(id)
       .or_insert_with(|| BatchWriter::new(ack_prefix(&id), dkvs.clone(), &alive, None));
-    if let Err(e) = writer.write(&lines).await {
+    if let Err(e) = writer.write_bytes(Bytes::from(buf)).await {
       log(&format!("failed to log acks for drop {id}: {e}"));
     }
   };
@@ -292,19 +610,16 @@ pub async fn ack_logger(
       msg = acks.recv() => match msg {
         None => break,
         Some(AckLog::Acked(from, tids)) => {
-          let (lines, n) = buffered.entry(from).or_default();
-          for tid in &tids {
-            encode_acked(tid, lines);
-          }
-          *n += tids.len();
-          if *n >= batch.max_entries {
-            let (lines, _) = buffered.remove(&from).unwrap_or_default();
-            flush(from, lines, &mut writers).await;
+          let entry = buffered.entry(from).or_default();
+          entry.extend(tids);
+          if entry.len() >= batch.max_entries {
+            let tids = buffered.remove(&from).unwrap_or_default();
+            flush(from, tids, &mut writers).await;
           }
         }
         Some(AckLog::Forget(from)) => {
-          if let Some((lines, _)) = buffered.remove(&from) {
-            flush(from, lines, &mut writers).await;
+          if let Some(tids) = buffered.remove(&from) {
+            flush(from, tids, &mut writers).await;
           }
           writers.remove(&from);
         }
@@ -314,8 +629,8 @@ pub async fn ack_logger(
         }
       },
       _ = tick.tick() => {
-        for (id, (lines, _)) in std::mem::take(&mut buffered) {
-          flush(id, lines, &mut writers).await;
+        for (id, tids) in std::mem::take(&mut buffered) {
+          flush(id, tids, &mut writers).await;
         }
       }
     }

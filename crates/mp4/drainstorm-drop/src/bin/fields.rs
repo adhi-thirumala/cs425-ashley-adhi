@@ -6,6 +6,9 @@ use drainstorm_drop::{Operator, Record, csv};
 
 struct Fields {
   indices: Vec<usize>,
+  max_index: usize,
+  is_contiguous: bool,
+  scratch_fields: Vec<(usize, usize)>,
 }
 
 fn parse_spec(spec: &str) -> anyhow::Result<Vec<usize>> {
@@ -26,20 +29,49 @@ fn parse_spec(spec: &str) -> anyhow::Result<Vec<usize>> {
 impl Operator for Fields {
   fn new(args: &[String]) -> anyhow::Result<Self> {
     let [spec] = args else { anyhow::bail!("usage: fields <i|lo-hi>[,...]  (e.g. 0-2)") };
-    Ok(Self { indices: parse_spec(spec)? })
+    let indices = parse_spec(spec)?;
+    let max_index = indices.iter().copied().max().unwrap_or(0);
+    let is_contiguous = !indices.is_empty() && indices.windows(2).all(|w| w[1] == w[0] + 1);
+    Ok(Self {
+      indices,
+      max_index,
+      is_contiguous,
+      scratch_fields: Vec::with_capacity(max_index + 1),
+    })
   }
 
   fn process(&mut self, input: Record) -> impl IntoIterator<Item = Record> {
-    let line = String::from_utf8_lossy(&input.value);
-    let raw: Vec<&str> = csv::raw_fields(&line).collect();
-    let mut value = String::with_capacity(line.len());
+    self.scratch_fields.clear();
+    let line = &input.value;
+    let base = line.as_ptr() as usize;
+    for field in csv::raw_fields_bytes(line).take(self.max_index + 1) {
+      let start = field.as_ptr() as usize - base;
+      self.scratch_fields.push((start, start + field.len()));
+    }
+
+    if self.is_contiguous && self.scratch_fields.len() > self.max_index {
+      let start = self.scratch_fields[self.indices[0]].0;
+      let end = self.scratch_fields[self.max_index].1;
+      return Some(Record::new(input.key, input.value.slice(start..end)));
+    }
+
+    let mut cap = self.indices.len().saturating_sub(1);
+    for &i in &self.indices {
+      if let Some(&(start, end)) = self.scratch_fields.get(i) {
+        cap += end - start;
+      }
+    }
+
+    let mut out = Vec::with_capacity(cap);
     for (n, &i) in self.indices.iter().enumerate() {
       if n > 0 {
-        value.push(',');
+        out.push(b',');
       }
-      value.push_str(raw.get(i).copied().unwrap_or(""));
+      if let Some(&(start, end)) = self.scratch_fields.get(i) {
+        out.extend_from_slice(&line[start..end]);
+      }
     }
-    Some(Record::new(input.key, value))
+    Some(Record::new(input.key, out))
   }
 }
 
@@ -65,5 +97,48 @@ mod tests {
     let row = r#""677,227","612,075",D3-1,FAIR OAKS DR"#;
     let out: Vec<_> = op.process(Record::new("k", row)).into_iter().collect();
     assert_eq!(out, [Record::new("k", r#""677,227","612,075",D3-1"#)]);
+  }
+
+  #[test]
+  fn out_of_order_and_duplicate_indices() {
+    let mut op = Fields::new(&["5,0,2,0".to_owned()]).unwrap();
+    let row = r#""677,227","612,075",D3-1,FAIR OAKS DR,Street Name,SIGN_GUIDE,EXTRA"#;
+    let out: Vec<_> = op.process(Record::new("k", row)).into_iter().collect();
+    assert_eq!(out, [Record::new("k", r#"SIGN_GUIDE,"677,227",D3-1,"677,227""#)]);
+  }
+
+  #[test]
+  fn nonzero_range_and_single_column() {
+    let mut op = Fields::new(&["1-2".to_owned()]).unwrap();
+    let row = r#""677,227","612,075",D3-1,FAIR OAKS DR"#;
+    let out: Vec<_> = op.process(Record::new("k", row)).into_iter().collect();
+    assert_eq!(out, [Record::new("k", r#""612,075",D3-1"#)]);
+
+    let mut single = Fields::new(&["2".to_owned()]).unwrap();
+    let out: Vec<_> = single.process(Record::new("k", row)).into_iter().collect();
+    assert_eq!(out, [Record::new("k", "D3-1")]);
+  }
+
+  #[test]
+  fn missing_fields_become_empty() {
+    let mut op = Fields::new(&["0-2".to_owned()]).unwrap();
+    let out: Vec<_> = op.process(Record::new("k", "only_one")).into_iter().collect();
+    assert_eq!(out, [Record::new("k", "only_one,,")]);
+
+    let mut ooo = Fields::new(&["4,0,3".to_owned()]).unwrap();
+    let out: Vec<_> = ooo.process(Record::new("k", "a,b")).into_iter().collect();
+    assert_eq!(out, [Record::new("k", ",a,")]);
+
+    let mut missing_single = Fields::new(&["5".to_owned()]).unwrap();
+    let out: Vec<_> = missing_single.process(Record::new("k", "a,b")).into_iter().collect();
+    assert_eq!(out, [Record::new("k", "")]);
+  }
+
+  #[test]
+  fn quoted_fields_with_escaped_quotes_preserved() {
+    let mut op = Fields::new(&["1,0".to_owned()]).unwrap();
+    let row = r#"x,"say ""hi"", ok",y"#;
+    let out: Vec<_> = op.process(Record::new("k", row)).into_iter().collect();
+    assert_eq!(out, [Record::new("k", r#""say ""hi"", ok",x"#)]);
   }
 }

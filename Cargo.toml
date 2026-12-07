@@ -37,7 +37,7 @@ toml = "1.1.5"
 tonic = "0.14.6"
 tonic-prost = "0.14.6"
 tower = "0.5.3"
-tracing = "0.1.44"
+tracing = { version = "0.1.44", features = ["release_max_level_info"] }
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter"] }
 tonic-prost-build = "0.14.6"
 rocksdb = { version = "0.25", default-features = false, features = ["bindgen-runtime"] }

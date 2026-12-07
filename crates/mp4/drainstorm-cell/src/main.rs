@@ -49,7 +49,7 @@ struct Args {
   eye_port: u16,
 
   /// Max processed tuples per DKVS write (durable log, final output, acks); 1 = no batching.
-  #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..))]
+  #[arg(long, default_value_t = 4096, value_parser = clap::value_parser!(u64).range(1..))]
   batch_size: u64,
 
   /// Max milliseconds a processed tuple waits for its batch to be written to DKVS.
@@ -76,8 +76,20 @@ async fn main() -> anyhow::Result<()> {
   })
   .await?;
   tracing::info!("cell {vm} serving on port {port}");
+  const STREAM_WINDOW_BYTES: u32 = 8 * 1024 * 1024;
+  const CONN_WINDOW_BYTES: u32 = 16 * 1024 * 1024;
+  const MAX_MSG_BYTES: usize = 32 * 1024 * 1024;
+
   dshared::grpc::server()
-    .add_service(CellServiceServer::new(cell))
+    .tcp_nodelay(true)
+    .initial_stream_window_size(Some(STREAM_WINDOW_BYTES))
+    .initial_connection_window_size(Some(CONN_WINDOW_BYTES))
+    .http2_adaptive_window(Some(true))
+    .add_service(
+      CellServiceServer::new(cell)
+        .max_decoding_message_size(MAX_MSG_BYTES)
+        .max_encoding_message_size(MAX_MSG_BYTES),
+    )
     .serve(SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
     .await?;
   Ok(())

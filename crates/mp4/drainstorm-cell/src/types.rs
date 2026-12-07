@@ -3,18 +3,20 @@ use std::{
   path::PathBuf,
   sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
   },
   time::Duration,
 };
 
-use drainstorm_shared::{
-  Ack, Rejection, ToDrop, Tuple, cell_service_client::CellServiceClient, mode::Mode, tid::Tid,
-};
 use arc_swap::ArcSwap;
-use rustc_hash::{FxHashMap, FxHashSet};
+use bytes::Bytes;
 use dgroup_member::types::Member;
 use dkvs_client::Client;
+use drainstorm_shared::{
+  Ack, Rejection, ToDrop, Tuple, cell_service_client::CellServiceClient, mode::Mode,
+  packed::PackedBatchBuilder, tid::Tid, tid_set::TidSet,
+};
+use rustc_hash::FxHashMap;
 use tokio::{sync::mpsc, task::JoinHandle};
 use tonic::{Status, transport::Channel};
 use uuid::Uuid;
@@ -48,21 +50,55 @@ pub type DropSender = mpsc::Sender<Result<ToDrop, Status>>;
 pub type DropReceiver = mpsc::Receiver<Result<ToDrop, Status>>;
 pub type DropServerHandle = JoinHandle<Result<(), tonic::transport::Error>>;
 
-/// per-tuple maps and sets are keyed by `Tid` (a Copy value: no allocation per insert) and use
-/// FxHash: SipHash showed up in the cell's profile, and tuple ids come from our own pipeline
-pub type Done = Arc<Mutex<HashMap<Uuid, FxHashSet<Tid>>>>;
+/// Dense segmented bitset of processed tuple ids per drop (used in exactly-once mode).
+pub type Done = Arc<Mutex<HashMap<Uuid, TidSet>>>;
 
 pub type AckSender = mpsc::Sender<Result<Ack, Status>>;
-pub type InProgress = Arc<Mutex<HashMap<Uuid, FxHashMap<Tid, AckSender>>>>;
+
+pub struct PendingBatch {
+  pub upstream_batch_id: u64,
+  pub ack_tx: AckSender,
+  /// Optional countdown gate when a batch had both fresh tuples and already-in-progress duplicates;
+  /// `None` on the zero-duplicate fast path.
+  pub gate: Option<Arc<AtomicUsize>>,
+}
+
+pub struct DupWaiter {
+  pub ack_tx: AckSender,
+  pub upstream_batch_id: u64,
+  pub remaining: Arc<AtomicUsize>,
+}
+
+#[derive(Default)]
+pub struct DropInProgress {
+  /// Dense bitset of tids currently in-flight inside this drop (populated in exactly-once mode).
+  pub tids: TidSet,
+  /// Pending upstream batches keyed by cell-local `local_batch_id` (populated in EO mode).
+  pub batches: FxHashMap<u64, PendingBatch>,
+  /// Extra ack targets attached ONLY when an already-in-progress duplicate arrives (rare failover path).
+  pub dup_waiters: FxHashMap<Tid, Vec<DupWaiter>>,
+  /// Total tuples currently in-flight for this drop (fast O(1) read for `report_rates`).
+  pub tuple_count: usize,
+}
+
+pub type InProgress = Arc<Mutex<HashMap<Uuid, DropInProgress>>>;
 
 pub enum Forward {
-  /// drop `from`'s outputs, and the stage they go to (fixed when the drop starts, so outputs still
-  /// route after the drop leaves the topology, e.g. while draining). `track`: exactly-once, so
-  /// the acks they get are logged to `from`'s DKVS log
-  Output {
+  /// Source chunk: raw `\n`-delimited lines `first_line..first_line+count`, routed directly by forwarder.
+  SourceChunk {
     from: Uuid,
     next_stage: usize,
-    tuples: Vec<Tuple>,
+    first_line: u64,
+    count: u32,
+    raw_lines: Bytes,
+    track: bool,
+  },
+  /// Packed output batches from a stage drop (each `Bytes` is a valid `PackedBatch`).
+  PackedOutput {
+    from: Uuid,
+    next_stage: usize,
+    batches: Vec<Bytes>,
+    count: usize,
     track: bool,
   },
   /// drop `from` died (exactly-once): stop resending its outputs. they are in its DKVS log, and
@@ -85,7 +121,7 @@ pub struct DropShared {
   pub in_progress: InProgress,
   pub forward: ForwardSender,
   pub outstanding: Outstanding,
-  /// set once this cell's source has read all its input and had every line acked
+  /// set once this cell's source has read all its input and flushed every line to the forwarder
   pub source_done: Arc<AtomicBool>,
   pub mode: SharedMode,
   pub dkvs: Client,
@@ -95,23 +131,83 @@ pub struct DropShared {
 }
 
 impl DropShared {
-  /// hands drop `from`'s outputs to the forwarder, counting them as outstanding first so the
-  /// cell never looks idle while they sit in the channel. false if the forwarder is gone
-  pub async fn forward(&self, from: Uuid, next_stage: usize, tuples: Vec<Tuple>) -> bool {
-    if tuples.is_empty() {
+  /// Hands a raw source chunk to the forwarder, counting it as outstanding first.
+  pub async fn forward_source(
+    &self,
+    from: Uuid,
+    next_stage: usize,
+    first_line: u64,
+    count: u32,
+    raw_lines: Bytes,
+  ) -> bool {
+    if count == 0 {
       return true;
     }
     let track = matches!(**self.mode.load(), Mode::ExactlyOnce(()));
-    self.outstanding.fetch_add(tuples.len() as u64, Ordering::Relaxed);
+    self.outstanding.fetch_add(count as u64, Ordering::Relaxed);
     self
       .forward
-      .send(Forward::Output {
+      .send(Forward::SourceChunk {
         from,
         next_stage,
-        tuples,
+        first_line,
+        count,
+        raw_lines,
         track,
       })
       .await
       .is_ok()
+  }
+
+  /// Hands packed output batches to the forwarder, counting them as outstanding first.
+  pub async fn forward_packed(
+    &self,
+    from: Uuid,
+    next_stage: usize,
+    batches: Vec<Bytes>,
+    count: usize,
+  ) -> bool {
+    if count == 0 || batches.is_empty() {
+      return true;
+    }
+    let track = matches!(**self.mode.load(), Mode::ExactlyOnce(()));
+    self.outstanding.fetch_add(count as u64, Ordering::Relaxed);
+    self
+      .forward
+      .send(Forward::PackedOutput {
+        from,
+        next_stage,
+        batches,
+        count,
+        track,
+      })
+      .await
+      .is_ok()
+  }
+
+  /// Packs `tuples` (e.g. `replayed.unacked` on restart) into `PackedBatch` chunks and forwards them.
+  pub async fn forward_tuples(&self, from: Uuid, next_stage: usize, tuples: Vec<Tuple>) -> bool {
+    if tuples.is_empty() {
+      return true;
+    }
+    const CHUNK: usize = 4096;
+    for chunk in tuples.chunks(CHUNK) {
+      let est: usize = 4
+        + chunk
+          .iter()
+          .map(|t| 9 + t.id.len() + t.key.len() + t.value.len())
+          .sum::<usize>();
+      let mut builder = PackedBatchBuilder::with_capacity(est);
+      for t in chunk {
+        builder.push(&t.id, &t.key, &t.value);
+      }
+      if !self
+        .forward_packed(from, next_stage, vec![builder.finish()], chunk.len())
+        .await
+      {
+        return false;
+      }
+    }
+    true
   }
 }

@@ -51,6 +51,8 @@ message DropStarted {
 message ProcessRequest {
   DropId dest = 1;
   repeated Tuple tuples = 2;
+  uint64 batch_id = 3;
+  bytes packed = 4;
 }
 
 enum AckStatus {
@@ -65,4 +67,5 @@ message Ack {
   // wire tuple ids (see TupleId)
   repeated bytes ids = 1;
   AckStatus status = 2;
+  repeated uint64 batch_ids = 3;
 }

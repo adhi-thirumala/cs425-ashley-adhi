@@ -1,7 +1,9 @@
 tonic::include_proto!("drainstorm.v1");
 
 pub mod audit;
+pub mod packed;
 pub mod tid;
+pub mod tid_set;
 
 use std::fmt;
 

@@ -8,6 +8,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .bytes(".drainstorm.v1.Tuple")
     .bytes(".drainstorm.v1.Ack")
     .bytes(".drainstorm.v1.FromDrop")
+    .bytes(".drainstorm.v1.ProcessRequest")
+    .bytes(".drainstorm.v1.PackedToDrop")
+    .bytes(".drainstorm.v1.SourceBatch")
     .compile_protos(
     &[
       "../../../proto/drainstorm/v1/common.proto",

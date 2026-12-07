@@ -14,7 +14,6 @@ dkvs-client.workspace = true
 drainstorm-shared.workspace = true
 dshared.workspace = true
 rand.workspace = true
-rocksdb.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
